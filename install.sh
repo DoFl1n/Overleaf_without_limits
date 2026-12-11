@@ -197,15 +197,27 @@ ok "Приложение успешно собрано."
 # ------------------------------------------------------------------------------
 # 6. Check / Auto-install LaTeX distribution (pdflatex / lualatex / latexmk)
 # ------------------------------------------------------------------------------
-has_tex() {
+has_tex_engine() {
   command -v pdflatex >/dev/null 2>&1 || command -v lualatex >/dev/null 2>&1 || command -v xelatex >/dev/null 2>&1
+}
+
+has_usable_tex() {
+  has_tex_engine || return 1
+  if command -v kpsewhich >/dev/null 2>&1; then
+    kpsewhich article.cls >/dev/null 2>&1 || return 1
+    kpsewhich tcolorbox.sty >/dev/null 2>&1 || return 1
+    kpsewhich russian.ldf >/dev/null 2>&1 || return 1
+  fi
+  return 0
 }
 
 install_tex() {
   if [[ "$PLATFORM" == "macos" ]]; then
     ensure_brew
-    info "Устанавливаю BasicTeX (компактный MacTeX, ~100 МБ)..."
-    brew install --cask basictex
+    if ! has_tex_engine; then
+      info "Устанавливаю BasicTeX (компактный MacTeX, ~100 МБ)..."
+      brew install --cask basictex
+    fi
     export PATH="/Library/TeX/texbin:$PATH"
     if command -v tlmgr >/dev/null 2>&1; then
       info "Доустанавливаю latexmk, кириллицу и базовые пакеты для стилей..."
@@ -214,17 +226,17 @@ install_tex() {
     fi
   else
     PM="$(linux_pkg_manager)"
-    info "Устанавливаю TeX Live (pdflatex, lualatex, кириллица, latexmk)..."
+    info "Устанавливаю пакеты TeX Live (pdflatex, lualatex, article.cls, кириллица, TikZ, latexmk)..."
     case "$PM" in
       apt)
         sudo apt-get update
-        sudo apt-get install -y texlive-latex-base texlive-latex-recommended texlive-latex-extra texlive-lang-cyrillic texlive-fonts-recommended texlive-luatex texlive-xetex latexmk
+        sudo apt-get install -y texlive-latex-base texlive-latex-recommended texlive-latex-extra texlive-lang-cyrillic texlive-fonts-recommended texlive-fonts-extra texlive-pictures texlive-luatex texlive-xetex latexmk
         ;;
       dnf)
-        sudo dnf install -y texlive-scheme-medium texlive-collection-langcyrillic texlive-latexmk
+        sudo dnf install -y texlive-scheme-medium texlive-collection-langcyrillic texlive-tcolorbox texlive-paratype texlive-latexmk
         ;;
       pacman)
-        sudo pacman -Sy --noconfirm texlive-basic texlive-latexrecommended texlive-latexextra texlive-langcyrillic texlive-fontsrecommended texlive-luatex
+        sudo pacman -Sy --noconfirm --needed texlive-basic texlive-latex texlive-latexrecommended texlive-latexextra texlive-fontsrecommended texlive-fontsextra texlive-langcyrillic texlive-luatex texlive-xetex texlive-pictures texlive-binextra
         ;;
       zypper)
         sudo zypper install -y texlive-scheme-medium texlive-collection-langcyrillic texlive-latexmk
@@ -238,17 +250,21 @@ install_tex() {
   ok "LaTeX-окружение установлено."
 }
 
-if has_tex; then
-  ok "LaTeX уже установлен ($(command -v pdflatex || command -v lualatex || command -v xelatex))."
+if has_usable_tex; then
+  ok "LaTeX готов к работе ($(command -v pdflatex || command -v lualatex || command -v xelatex), article.cls + кириллица найдены)."
 else
-  warn "Движки LaTeX (pdflatex/lualatex/xelatex) не найдены — без них PDF не сможет собираться."
+  if has_tex_engine; then
+    warn "Движок LaTeX найден, но не хватает базовых пакетов (article.cls / tcolorbox / кириллица) — документы не соберутся."
+  else
+    warn "Движки LaTeX (pdflatex/lualatex/xelatex) не найдены — без них PDF не сможет собираться."
+  fi
   if [[ "$TEX_MODE" == "yes" ]]; then
     install_tex
   elif [[ "$TEX_MODE" == "ask" ]]; then
-    if ask_yes_no "Установить LaTeX (TeX Live / BasicTeX + кириллица) автоматически?" "Y"; then
+    if ask_yes_no "Установить недостающие пакеты LaTeX (TeX Live / BasicTeX + кириллица) автоматически?" "Y"; then
       install_tex
     else
-      warn "Установка LaTeX пропущена. Позже можно установить MacTeX / TeX Live вручную."
+      warn "Установка LaTeX пропущена. Позже можно установить пакеты TeX Live вручную."
     fi
   fi
 fi

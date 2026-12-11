@@ -71,7 +71,7 @@ function Install-OverleafWithoutLimits {
       $nodeMajor = 0
     }
   }
-  if ($nodeMajor -ge 18 -and (Has-Command "npm")) {
+  if ($nodeMajor -ge 18 -and (Has-Command "npm.cmd")) {
     $nodeVer = (& node -v)
     Write-Ok "Node.js found: $nodeVer"
   } else {
@@ -81,7 +81,7 @@ function Install-OverleafWithoutLimits {
     Write-Info "Installing Node.js LTS via winget..."
     & winget install --id OpenJS.NodeJS.LTS -e --source winget --accept-package-agreements --accept-source-agreements
     Refresh-Path
-    if (-not (Has-Command "node")) {
+    if (-not (Has-Command "node") -or -not (Has-Command "npm.cmd")) {
       throw "Node.js installed. Please close and reopen PowerShell, then run the install command again."
     }
     $nodeVer = (& node -v)
@@ -118,17 +118,18 @@ function Install-OverleafWithoutLimits {
   }
 
   # 4. Install dependencies, ensure Electron binary, and build
+  # Note: invoke npm.cmd explicitly (not npm.ps1) so Windows ExecutionPolicy=Restricted never blocks it!
   Push-Location $InstallDir
   try {
     Write-Info "Installing npm dependencies..."
-    Invoke-Checked "npm" @("install")
+    Invoke-Checked "npm.cmd" @("install")
 
     Write-Info "Verifying Electron binary..."
     Invoke-Checked "node" @("scripts/ensure-electron.mjs")
     Write-Ok "Dependencies and Electron installed."
 
     Write-Info "Building Overleaf Without Limits..."
-    Invoke-Checked "npm" @("run", "build")
+    Invoke-Checked "npm.cmd" @("run", "build")
     Write-Ok "Build completed."
   } finally {
     Pop-Location
@@ -186,7 +187,7 @@ function Install-OverleafWithoutLimits {
 
   Write-Host ""
   Write-Host "Done! Overleaf Without Limits is ready." -ForegroundColor Green
-  Write-Host "Launch from Desktop shortcut or run: cd `"$InstallDir`"; npm start"
+  Write-Host "Launch from Desktop shortcut or run: cd `"$InstallDir`"; npm.cmd start"
   Write-Host ""
 
   if ($AutoLaunch) {
