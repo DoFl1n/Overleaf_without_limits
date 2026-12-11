@@ -4,7 +4,7 @@ set -euo pipefail
 # ==============================================================================
 # Overleaf Without Limits — One-Line Auto-Installer for macOS & Linux
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/DoFl1n/Overleaf_withput_limits/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/DoFl1n/Overleaf_without_limits/main/install.sh | bash
 # Options:
 #   --with-tex      Automatically install LaTeX (BasicTeX / TeX Live) if missing
 #   --no-tex        Skip LaTeX installation prompt
@@ -13,7 +13,7 @@ set -euo pipefail
 #   --dir <path>    Custom installation directory (default: ~/Overleaf-Without-Limits)
 # ==============================================================================
 
-REPO_URL="${OWL_REPO_URL:-https://github.com/DoFl1n/Overleaf_withput_limits.git}"
+REPO_URL="${OWL_REPO_URL:-https://github.com/DoFl1n/Overleaf_without_limits.git}"
 INSTALL_DIR="${OWL_INSTALL_DIR:-$HOME/Overleaf-Without-Limits}"
 TEX_MODE="ask" # ask | yes | no
 CREATE_SHORTCUT="yes"

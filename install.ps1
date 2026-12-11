@@ -3,12 +3,12 @@
   Overleaf Without Limits — One-Line Auto-Installer for Windows (PowerShell)
 .DESCRIPTION
   Usage:
-    irm https://raw.githubusercontent.com/DoFl1n/Overleaf_withput_limits/main/install.ps1 | iex
+    irm https://raw.githubusercontent.com/DoFl1n/Overleaf_without_limits/main/install.ps1 | iex
 #>
 
 param(
   [string]$InstallDir = "$env:USERPROFILE\Overleaf-Without-Limits",
-  [string]$RepoUrl = "https://github.com/DoFl1n/Overleaf_withput_limits.git",
+  [string]$RepoUrl = "https://github.com/DoFl1n/Overleaf_without_limits.git",
   [switch]$WithTex,
   [switch]$NoTex,
   [switch]$NoShortcut,

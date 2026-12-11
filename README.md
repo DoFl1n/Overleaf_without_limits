@@ -3,11 +3,11 @@
 Локальный кроссплатформенный десктоп-редактор **LaTeX** (macOS, Windows, Linux) без ограничений на время компиляции и размер проекта: живой предпросмотр PDF, двусторонний SyncTeX, перетаскивание изображений прямо в PDF, галерея стилей, интерактивный конструктор графиков и решений ОДУ, генератор рукописного шрифта `.otf` и встроенный MCP/HTTP-интерфейс для локальных ИИ-агентов.
 
 <p align="center">
-  <a href="https://github.com/DoFl1n/Overleaf_withput_limits/releases/latest">
+  <a href="https://github.com/DoFl1n/Overleaf_without_limits/releases/latest">
     <img src="https://img.shields.io/badge/Скачать_установщик_(macOS_•_Windows_•_Linux)-GitHub_Releases-10b981?style=for-the-badge&logo=github" alt="Скачать установщик" />
   </a>
-  <a href="https://github.com/DoFl1n/Overleaf_withput_limits/actions/workflows/ci.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/DoFl1n/Overleaf_withput_limits/ci.yml?style=for-the-badge&label=CI_%26_Büchi_Verification" alt="CI Status" />
+  <a href="https://github.com/DoFl1n/Overleaf_without_limits/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/DoFl1n/Overleaf_without_limits/ci.yml?style=for-the-badge&label=CI_%26_B%C3%BCchi_Verification" alt="CI Status" />
   </a>
 </p>
 
@@ -17,7 +17,7 @@
 
 ### Способ 1 — Кнопкой прямо из GitHub (готовый установщик)
 
-Откройте [**Releases → Latest**](https://github.com/DoFl1n/Overleaf_withput_limits/releases/latest) и скачайте файл для вашей ОС:
+Откройте [**Releases → Latest**](https://github.com/DoFl1n/Overleaf_without_limits/releases/latest) и скачайте файл для вашей ОС:
 - **macOS (Apple Silicon / Intel):** `.dmg` или `.zip`
 - **Windows:** `.exe` (установщик NSIS или portable)
 - **Linux:** `.AppImage` или `.deb`
@@ -34,17 +34,17 @@
 
 **macOS / Linux:**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/DoFl1n/Overleaf_withput_limits/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/DoFl1n/Overleaf_without_limits/main/install.sh | bash
 ```
 
 Полностью автоматический режим (включая установку LaTeX и мгновенный запуск):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/DoFl1n/Overleaf_withput_limits/main/install.sh | bash -s -- --with-tex --launch
+curl -fsSL https://raw.githubusercontent.com/DoFl1n/Overleaf_without_limits/main/install.sh | bash -s -- --with-tex --launch
 ```
 
 **Windows (PowerShell):**
 ```powershell
-irm https://raw.githubusercontent.com/DoFl1n/Overleaf_withput_limits/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/DoFl1n/Overleaf_without_limits/main/install.ps1 | iex
 ```
 
 ---
@@ -65,8 +65,8 @@ irm https://raw.githubusercontent.com/DoFl1n/Overleaf_withput_limits/main/instal
 ## Ручная установка и разработка
 
 ```bash
-git clone https://github.com/DoFl1n/Overleaf_withput_limits.git
-cd Overleaf_withput_limits
+git clone https://github.com/DoFl1n/Overleaf_without_limits.git
+cd Overleaf_without_limits
 npm install
 npm run start        # сборка и запуск
 npm run dev          # режим разработки (hot reload)
