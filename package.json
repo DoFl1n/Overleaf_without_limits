@@ -1,6 +1,6 @@
 {
   "name": "overleaf-without-limits",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Local Overleaf-like LaTeX desktop editor with live PDF preview, bidirectional SyncTeX, and drag-and-drop image insertion into PDF",
   "homepage": "https://github.com/DoFl1n/Overleaf_without_limits",
   "repository": {
@@ -16,7 +16,7 @@
     "dev:renderer": "vite --port 5173 --strictPort",
     "dev:electron": "wait-on tcp:5173 && ELECTRON_DEV_URL=http://localhost:5173 electron .",
     "dev": "npm run build:electron && concurrently -k \"npm:dev:renderer\" \"npm:dev:electron\"",
-    "start": "npm run build && electron .",
+    "start": "node scripts/ensure-electron.mjs && npm run build && electron .",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "verify:formal": "node scripts/run-formal-verification.mjs --mode=fixed",
     "shortcut:mac": "node scripts/install-mac-shortcut.mjs",

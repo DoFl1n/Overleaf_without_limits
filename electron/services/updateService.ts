@@ -236,8 +236,11 @@ async function applyGitSourceUpdate(
   });
 
   const npmCmd = getNpmCommandName();
-  onProgress({ stage: 'installing', percent: 65, message: 'Обновляю зависимости (npm install)...' });
+  onProgress({ stage: 'installing', percent: 60, message: 'Обновляю зависимости (npm install)...' });
   await execTool(npmCmd, ['install'], { cwd: projectRoot, timeout: 180_000 });
+
+  onProgress({ stage: 'installing', percent: 75, message: 'Проверяю бинарник Electron...' });
+  await execTool('node', ['scripts/ensure-electron.mjs'], { cwd: projectRoot, timeout: 180_000 });
 
   onProgress({ stage: 'installing', percent: 90, message: 'Пересобираю приложение (npm run build)...' });
   await execTool(npmCmd, ['run', 'build'], { cwd: projectRoot, timeout: 120_000 });

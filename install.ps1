@@ -69,12 +69,21 @@ if ($nodeMajor -ge 18 -and (Has-Command "npm")) {
   Write-Ok "Node.js installed: $(node -v)"
 }
 
-# 3. Clone or update repository
+# 3. Clone or update repository (auto-repairs partial working trees!)
 if (Test-Path (Join-Path $InstallDir ".git")) {
   Write-Info "Updating existing installation in $InstallDir..."
   git -C $InstallDir fetch --all --prune
-  git -C $InstallDir pull --ff-only origin main
+  if (-not (Test-Path (Join-Path $InstallDir "package.json"))) {
+    Write-Warn "Working tree files were partially deleted (hidden .git remained) - restoring from origin/main..."
+    git -C $InstallDir reset --hard origin/main
+  } else {
+    git -C $InstallDir pull --ff-only origin main
+  }
   Write-Ok "Repository updated."
+} elseif ((Test-Path $InstallDir) -and ((Get-ChildItem -Force $InstallDir | Measure-Object).Count -eq 0)) {
+  Write-Info "Cloning repository into $InstallDir..."
+  git clone --depth 1 $RepoUrl $InstallDir
+  Write-Ok "Repository cloned."
 } elseif (Test-Path $InstallDir) {
   throw "Directory $InstallDir already exists and is not a git repository."
 } else {
@@ -83,12 +92,14 @@ if (Test-Path (Join-Path $InstallDir ".git")) {
   Write-Ok "Repository cloned."
 }
 
-# 4. Install dependencies & build
+# 4. Install dependencies, ensure Electron binary, & build
 Push-Location $InstallDir
 try {
   Write-Info "Installing npm dependencies..."
   npm install
-  Write-Ok "Dependencies installed."
+  Write-Info "Verifying Electron binary..."
+  node scripts/ensure-electron.mjs
+  Write-Ok "Dependencies and Electron installed."
 
   Write-Info "Building Overleaf Without Limits..."
   npm run build

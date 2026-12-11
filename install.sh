@@ -156,15 +156,24 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# 4. Clone or update repository
+# 4. Clone or update repository (auto-repairs partial working trees!)
 # ------------------------------------------------------------------------------
 if [[ -d "$INSTALL_DIR/.git" ]]; then
   info "Обновляю существующую установку в $INSTALL_DIR..."
   git -C "$INSTALL_DIR" fetch --all --prune
-  git -C "$INSTALL_DIR" pull --ff-only origin main || warn "Не удалось выполнить fast-forward pull; использую текущие локальные файлы."
+  if [[ ! -f "$INSTALL_DIR/package.json" ]]; then
+    warn "Файлы в $INSTALL_DIR были частично удалены (осталась скрытая папка .git) — восстанавливаю из origin/main..."
+    git -C "$INSTALL_DIR" reset --hard origin/main
+  else
+    git -C "$INSTALL_DIR" pull --ff-only origin main || warn "Не удалось выполнить fast-forward pull; использую текущие локальные файлы."
+  fi
   ok "Репозиторий обновлён."
+elif [[ -d "$INSTALL_DIR" ]] && [[ -z "$(ls -A "$INSTALL_DIR")" ]]; then
+  info "Клонирую репозиторий в $INSTALL_DIR..."
+  git clone --depth 1 "$REPO_URL" "$INSTALL_DIR"
+  ok "Репозиторий склонирован."
 elif [[ -e "$INSTALL_DIR" ]]; then
-  fail "Папка $INSTALL_DIR уже существует и не является git-репозиторием. Укажите другую папку через --dir."
+  fail "Папка $INSTALL_DIR уже существует и не является git-репозиторием. Удалите её полностью (rm -rf \"$INSTALL_DIR\") или укажите другую через --dir."
 else
   info "Клонирую репозиторий в $INSTALL_DIR..."
   git clone --depth 1 "$REPO_URL" "$INSTALL_DIR"
@@ -172,12 +181,14 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# 5. Install npm dependencies & build app
+# 5. Install npm dependencies, ensure Electron binary, & build app
 # ------------------------------------------------------------------------------
 cd "$INSTALL_DIR"
 info "Устанавливаю npm-зависимости (Electron, React, CodeMirror, PDF.js)..."
 npm install
-ok "Зависимости установлены."
+info "Проверяю бинарник Electron (обход блокировки install-scripts в npm 11+)..."
+node scripts/ensure-electron.mjs || fail "Не удалось скачать бинарник Electron. Проверьте доступ к GitHub Releases и повторите запуск."
+ok "Зависимости и Electron установлены."
 
 info "Собираю приложение (Electron + Renderer)..."
 npm run build
