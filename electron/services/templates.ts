@@ -4,12 +4,21 @@ export interface LatexTemplate extends TemplateDescriptor {
   generateTex: (title: string, author: string) => string;
 }
 
-function escapeLatexText(input: string): string {
-  return input
-    .replace(/\\/g, '\\textbackslash{}')
-    .replace(/([#$%&_{}])/g, '\\$1')
-    .replace(/\^/g, '\\textasciicircum{}')
-    .replace(/~/g, '\\textasciitilde{}');
+const LATEX_ESCAPE_MAP: Record<string, string> = {
+  '\\': '\\textbackslash{}',
+  '#': '\\#',
+  '$': '\\$',
+  '%': '\\%',
+  '&': '\\&',
+  '_': '\\_',
+  '{': '\\{',
+  '}': '\\}',
+  '^': '\\textasciicircum{}',
+  '~': '\\textasciitilde{}',
+};
+
+export function escapeLatexText(input: string): string {
+  return input.replace(/[\\#$%&_{}^~]/g, (ch) => LATEX_ESCAPE_MAP[ch] ?? ch);
 }
 
 /**

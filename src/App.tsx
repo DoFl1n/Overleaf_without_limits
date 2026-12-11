@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState, useRef, useCallback } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState, useRef, useCallback } from 'react';
 import { Toolbar } from './components/Toolbar';
 import { FileTree } from './components/FileTree';
 import {
@@ -477,6 +477,7 @@ export default function App() {
       buffersRef.current = { ...buffersRef.current, [activeFile]: nextContent };
       setFileBuffers((prev) => ({ ...prev, [activeFile]: nextContent }));
       setDirtyFiles((prev) => {
+        if (prev.has(activeFile)) return prev;
         const next = new Set(prev);
         next.add(activeFile);
         return next;
@@ -919,6 +920,21 @@ export default function App() {
     };
   }, [handlePasteFromClipboard]);
 
+  // Prevent external files dropped outside FileTree/PdfViewer from navigating away from the app
+  useEffect(() => {
+    const preventFileNav = (e: DragEvent) => {
+      if (e.dataTransfer?.types.includes('Files')) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('dragover', preventFileNav);
+    window.addEventListener('drop', preventFileNav);
+    return () => {
+      window.removeEventListener('dragover', preventFileNav);
+      window.removeEventListener('drop', preventFileNav);
+    };
+  }, []);
+
   const handleCreateFile = async (relPath: string, kind: 'file' | 'directory') => {
     if (!project) return;
     deletedFilesRef.current.delete(relPath);
@@ -951,7 +967,7 @@ export default function App() {
     await handleRefreshFiles();
   };
 
-  const handleDownloadPdf = () => {
+  const handleDownloadPdf = useCallback(() => {
     if (!pdfData || !project) return;
     const blob = new Blob([new Uint8Array(pdfData)], { type: 'application/pdf' });
     const url = URL.createObjectURL(blob);
@@ -960,17 +976,91 @@ export default function App() {
     a.download = `${project.mainFile.replace(/\.tex$/i, '')}.pdf`;
     a.click();
     URL.revokeObjectURL(url);
-  };
+  }, [pdfData, project]);
 
-  const handleJumpFromLog = async (file: string | undefined, line: number) => {
-    if (!project) return;
-    const target = file || project.mainFile;
-    await openFile(project.rootPath, target);
-    setJumpRequest({ line, nonce: Date.now() });
-  };
+  const handleEngineChange = useCallback(
+    (next: TexEngine) => {
+      setEngine(next);
+      const proj = projectRef.current;
+      if (proj) runCompile(proj, next);
+    },
+    [runCompile]
+  );
+  const handleToggleAutoCompile = useCallback(() => setAutoCompile((v) => !v), []);
+  const handleToggleAutoInstall = useCallback(() => setAutoInstallPackages((v) => !v), []);
+  const handleToggleSidebar = useCallback(() => setSidebarOpen((v) => !v), []);
+  const handleToggleDashboard = useCallback(() => {
+    setShowDashboard((v) => {
+      const next = !v;
+      if (next) refreshLibrary();
+      return next;
+    });
+  }, [refreshLibrary]);
+  const handleToggleLogs = useCallback(() => setLogsOpen((v) => !v), []);
+  const handleToolbarCompile = useCallback(() => {
+    runCompile();
+  }, [runCompile]);
+  const handleToolbarForwardSync = useCallback(() => {
+    handleForwardSync();
+  }, [handleForwardSync]);
+  const handleOpenGraphStudio = useCallback(() => {
+    setPrefillFormula(null);
+    setStudioInsertLineOverride(null);
+    setShowGraphStudio(true);
+  }, []);
+  const handleOpenOdeVisualizer = useCallback(() => {
+    setPrefillOde(null);
+    setStudioInsertLineOverride(null);
+    setShowOdeVisualizer(true);
+  }, []);
+  const handleOpenHandwritingStudio = useCallback(() => setShowHandwritingStudio(true), []);
+  const handleOpenAgentAccess = useCallback(() => setShowAgentAccess(true), []);
+  const handleOpenUpdateModal = useCallback(() => setShowUpdateModal(true), []);
+  const handleSelectFile = useCallback(
+    (rel: string) => {
+      const proj = projectRef.current;
+      if (proj) openFile(proj.rootPath, rel);
+    },
+    [openFile]
+  );
+  const handleSetMainFile = useCallback(
+    (rel: string) => {
+      const proj = projectRef.current;
+      if (!proj) return;
+      const updated = { ...proj, mainFile: rel };
+      setProject(updated);
+      runCompile(updated);
+    },
+    [runCompile]
+  );
+  const handleCursorLineChange = useCallback((line: number, col: number) => {
+    cursorPosRef.current = { line, column: col };
+  }, []);
+  const handleEditorForwardSync = useCallback(
+    (line: number, col: number) => handleForwardSync(line, col),
+    [handleForwardSync]
+  );
 
-  const errorCount = logs.filter((l) => l.severity === 'error').length;
-  const warningCount = logs.filter((l) => l.severity === 'warning').length;
+  const handleJumpFromLog = useCallback(
+    async (file: string | undefined, line: number) => {
+      const proj = projectRef.current;
+      if (!proj) return;
+      const target = file || proj.mainFile;
+      await openFile(proj.rootPath, target);
+      setJumpRequest({ line, nonce: Date.now() });
+    },
+    [openFile]
+  );
+
+  const { errorCount, warningCount } = useMemo(() => {
+    let errors = 0;
+    let warnings = 0;
+    for (const entry of logs) {
+      if (entry.severity === 'error') errors++;
+      else warnings++;
+    }
+    return { errorCount: errors, warningCount: warnings };
+  }, [logs]);
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#111318] text-slate-200 overflow-hidden">
@@ -978,49 +1068,32 @@ export default function App() {
         projectName={project?.name ?? 'Загрузка...'}
         mainFile={project?.mainFile ?? 'main.tex'}
         engine={engine}
-        onEngineChange={(next) => {
-          setEngine(next);
-          if (project) runCompile(project, next);
-        }}
+        onEngineChange={handleEngineChange}
         autoCompile={autoCompile}
-        onToggleAutoCompile={() => setAutoCompile((v) => !v)}
+        onToggleAutoCompile={handleToggleAutoCompile}
         autoInstallPackages={autoInstallPackages}
-        onToggleAutoInstall={() => setAutoInstallPackages((v) => !v)}
+        onToggleAutoInstall={handleToggleAutoInstall}
         isCompiling={isCompiling}
         lastCompileSuccess={lastCompileSuccess}
         lastCompileDurationMs={lastCompileDurationMs}
         errorCount={errorCount}
         warningCount={warningCount}
         sidebarOpen={sidebarOpen}
-        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onToggleSidebar={handleToggleSidebar}
         showDashboard={showDashboard}
-        onToggleDashboard={() => {
-          setShowDashboard((v) => {
-            const next = !v;
-            if (next) refreshLibrary();
-            return next;
-          });
-        }}
+        onToggleDashboard={handleToggleDashboard}
         logsOpen={logsOpen}
-        onToggleLogs={() => setLogsOpen((v) => !v)}
-        onCompile={() => runCompile()}
-        onForwardSync={() => handleForwardSync()}
+        onToggleLogs={handleToggleLogs}
+        onCompile={handleToolbarCompile}
+        onForwardSync={handleToolbarForwardSync}
         onOpenProject={handleOpenProject}
         onCreateProject={handleCreateProject}
-        onOpenGraphStudio={() => {
-          setPrefillFormula(null);
-          setStudioInsertLineOverride(null);
-          setShowGraphStudio(true);
-        }}
-        onOpenOdeVisualizer={() => {
-          setPrefillOde(null);
-          setStudioInsertLineOverride(null);
-          setShowOdeVisualizer(true);
-        }}
-        onOpenHandwritingStudio={() => setShowHandwritingStudio(true)}
-        onOpenAgentAccess={() => setShowAgentAccess(true)}
+        onOpenGraphStudio={handleOpenGraphStudio}
+        onOpenOdeVisualizer={handleOpenOdeVisualizer}
+        onOpenHandwritingStudio={handleOpenHandwritingStudio}
+        onOpenAgentAccess={handleOpenAgentAccess}
         updateInfo={updateInfo}
-        onOpenUpdateModal={() => setShowUpdateModal(true)}
+        onOpenUpdateModal={handleOpenUpdateModal}
         onDownloadPdf={handleDownloadPdf}
         hasPdf={Boolean(pdfData)}
         toolStatus={toolStatus}
@@ -1055,12 +1128,8 @@ export default function App() {
               activeFile={activeFile}
               mainFile={project.mainFile}
               dirtyFiles={dirtyFiles}
-              onSelectFile={(rel) => openFile(project.rootPath, rel)}
-              onSetMainFile={(rel) => {
-                const updated = { ...project, mainFile: rel };
-                setProject(updated);
-                runCompile(updated);
-              }}
+              onSelectFile={handleSelectFile}
+              onSetMainFile={handleSetMainFile}
               onCreateFile={handleCreateFile}
               onDeleteFile={handleDeleteFile}
               onImportFromDevice={handleImportFromDevice}
@@ -1100,11 +1169,9 @@ export default function App() {
                     logs={logs}
                     jumpRequest={jumpRequest}
                     onChange={handleEditorChange}
-                    onSaveAndCompile={() => runCompile()}
-                    onForwardSync={(line, col) => handleForwardSync(line, col)}
-                    onCursorLineChange={(line, col) => {
-                      cursorPosRef.current = { line, column: col };
-                    }}
+                    onSaveAndCompile={handleToolbarCompile}
+                    onForwardSync={handleEditorForwardSync}
+                    onCursorLineChange={handleCursorLineChange}
                     onQuickPlotSelection={handleQuickPlotSelection}
                     onOpenStudioWithSelection={handleOpenStudioWithSelection}
                   />

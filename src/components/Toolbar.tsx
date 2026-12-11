@@ -57,7 +57,7 @@ interface ToolbarProps {
   toolStatus: ToolStatus | null;
 }
 
-export const Toolbar: React.FC<ToolbarProps> = ({
+export const Toolbar: React.FC<ToolbarProps> = React.memo(({
   projectName,
   mainFile,
   engine,
@@ -333,4 +333,4 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       </div>
     </header>
   );
-};
+});

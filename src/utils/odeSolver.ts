@@ -1,4 +1,5 @@
 import { GRAPH_COLORS, type Point2D } from './graphTikz';
+import { compileParameterizedMathExpr } from './mathExpr';
 
 export type OdeOrder = number; // Any positive integer n >= 1 (typically 1..8)
 
@@ -192,39 +193,6 @@ export function formatDerivativeName(k: number): string {
 
 // ================= ARBITRARY-ORDER MULTI-VARIABLE EXPRESSION COMPILER =================
 
-type MultiToken =
-  | { type: 'num'; value: number }
-  | { type: 'id'; value: string }
-  | { type: 'op'; value: string }
-  | { type: 'lparen' }
-  | { type: 'rparen' };
-
-const MULTI_FUNCS: Record<string, (v: number) => number> = {
-  sin: Math.sin,
-  cos: Math.cos,
-  tan: Math.tan,
-  tg: Math.tan,
-  cot: (v) => 1 / Math.tan(v),
-  ctg: (v) => 1 / Math.tan(v),
-  asin: Math.asin,
-  acos: Math.acos,
-  atan: Math.atan,
-  sinh: Math.sinh,
-  cosh: Math.cosh,
-  tanh: Math.tanh,
-  exp: Math.exp,
-  ln: Math.log,
-  log: Math.log,
-  log10: Math.log10,
-  sqrt: Math.sqrt,
-  cbrt: Math.cbrt,
-  abs: Math.abs,
-  floor: Math.floor,
-  ceil: Math.ceil,
-  sign: Math.sign,
-  sgn: Math.sign,
-};
-
 /**
  * Normalizes arbitrary derivative notations into canonical tokens `y0`, `y1`, `y2`, ...
  * Supports:
@@ -234,86 +202,14 @@ const MULTI_FUNCS: Record<string, (v: number) => number> = {
  */
 export function normalizeDerivativeNotations(input: string): string {
   let s = input.trim();
-  // y^{(n)} or y^(n)
-  s = s.replace(/\by\^\{\((\d+)\)\}/g, (_m, n) => `y${n}`);
-  s = s.replace(/\by\^\((\d+)\)/g, (_m, n) => `y${n}`);
+  // y^{(n)} or y^(n) (allow implicit numeric coefficients like 2y^(4))
+  s = s.replace(/(?<![a-zA-Z_])y\^\{\((\d+)\)\}/g, (_m, n) => `y${n}`);
+  s = s.replace(/(?<![a-zA-Z_])y\^\((\d+)\)/g, (_m, n) => `y${n}`);
   // Unicode primes ′ ″ ‴
   s = s.replace(/‴/g, "'''").replace(/″/g, "''").replace(/′/g, "'");
-  // Prime sequences: y'''' -> y4, y''' -> y3, y'' -> y2, y' -> y1
-  s = s.replace(/\by('+)/g, (_m, primes: string) => `y${primes.length}`);
+  // Prime sequences: 2y'''' -> 2y4, y''' -> y3, 2y' -> 2y1
+  s = s.replace(/(?<![a-zA-Z_])y('+)/g, (_m, primes: string) => `y${primes.length}`);
   return s;
-}
-
-function tokenizeMulti(input: string): MultiToken[] {
-  const normalized = normalizeDerivativeNotations(input);
-  const tokens: MultiToken[] = [];
-  let i = 0;
-
-  while (i < normalized.length) {
-    const ch = normalized[i];
-    if (/\s/.test(ch)) {
-      i++;
-      continue;
-    }
-    if (/[0-9.]/.test(ch)) {
-      let numStr = '';
-      let seenDot = false;
-      while (
-        i < normalized.length &&
-        (/[0-9]/.test(normalized[i]) || (normalized[i] === '.' && !seenDot))
-      ) {
-        if (normalized[i] === '.') seenDot = true;
-        numStr += normalized[i++];
-      }
-      const val = parseFloat(numStr);
-      if (Number.isNaN(val)) throw new Error(`Некорректное число: ${numStr}`);
-      tokens.push({ type: 'num', value: val });
-      continue;
-    }
-    if (/[a-zA-Z_]/.test(ch)) {
-      let id = '';
-      while (i < normalized.length && /[a-zA-Z0-9_]/.test(normalized[i])) {
-        id += normalized[i++];
-      }
-      tokens.push({ type: 'id', value: id.toLowerCase() });
-      continue;
-    }
-    if ('+-*/^'.includes(ch)) {
-      tokens.push({ type: 'op', value: ch });
-      i++;
-      continue;
-    }
-    if (ch === '(') {
-      tokens.push({ type: 'lparen' });
-      i++;
-      continue;
-    }
-    if (ch === ')') {
-      tokens.push({ type: 'rparen' });
-      i++;
-      continue;
-    }
-    throw new Error(`Неизвестный символ: «${ch}»`);
-  }
-
-  const out: MultiToken[] = [];
-  for (let k = 0; k < tokens.length; k++) {
-    const prev = out[out.length - 1];
-    const curr = tokens[k];
-    if (prev) {
-      const prevIsValue =
-        prev.type === 'num' ||
-        prev.type === 'rparen' ||
-        (prev.type === 'id' && !(prev.value in MULTI_FUNCS));
-      const currStartsFactor =
-        curr.type === 'id' || curr.type === 'lparen' || curr.type === 'num';
-      if (prevIsValue && currStartsFactor) {
-        out.push({ type: 'op', value: '*' });
-      }
-    }
-    out.push(curr);
-  }
-  return out;
 }
 
 /**
@@ -326,140 +222,42 @@ export function compileOdeExpr(expr: string): {
   error: string | null;
   maxReferencedDerivative: number;
 } {
-  try {
-    const tokens = tokenizeMulti(expr);
-    if (tokens.length === 0) {
-      return { fn: null, error: 'Введите правую часть уравнения', maxReferencedDerivative: 0 };
-    }
-
-    let pos = 0;
-    let maxRefDeriv = 0;
-    const peek = () => tokens[pos];
-    const consume = () => tokens[pos++];
-
-    const parseExpr = (): OdeRhsFn => {
-      let left = parseTerm();
-      while (peek()?.type === 'op' && /^[+-]$/.test((peek() as { value: string }).value)) {
-        const op = (consume() as { value: string }).value;
-        const right = parseTerm();
-        const prev = left;
-        left =
-          op === '+'
-            ? (x, s) => prev(x, s) + right(x, s)
-            : (x, s) => prev(x, s) - right(x, s);
+  let maxRefDeriv = 0;
+  const normalized = normalizeDerivativeNotations(expr);
+  const compiled = compileParameterizedMathExpr<[number, number[]]>(
+    normalized,
+    (name) => {
+      if (name === 'x' || name === 't') return (x) => x;
+      if (name === 'y' || name === 'y0') return (_x, s) => s[0] ?? 0;
+      if (name === 'yp' || name === 'v' || name === 'dy') {
+        maxRefDeriv = Math.max(maxRefDeriv, 1);
+        return (_x, s) => s[1] ?? 0;
       }
-      return left;
-    };
-
-    const parseTerm = (): OdeRhsFn => {
-      let left = parseUnary();
-      while (peek()?.type === 'op' && /^[*/]$/.test((peek() as { value: string }).value)) {
-        const op = (consume() as { value: string }).value;
-        const right = parseUnary();
-        const prev = left;
-        left =
-          op === '*'
-            ? (x, s) => prev(x, s) * right(x, s)
-            : (x, s) => prev(x, s) / right(x, s);
+      if (name === 'ypp' || name === 'a') {
+        maxRefDeriv = Math.max(maxRefDeriv, 2);
+        return (_x, s) => s[2] ?? 0;
       }
-      return left;
-    };
-
-    const parseUnary = (): OdeRhsFn => {
-      const tok = peek();
-      if (tok?.type === 'op' && (tok.value === '+' || tok.value === '-')) {
-        consume();
-        const operand = parseUnary();
-        return tok.value === '-' ? (x, s) => -operand(x, s) : operand;
+      if (name === 'yppp') {
+        maxRefDeriv = Math.max(maxRefDeriv, 3);
+        return (_x, s) => s[3] ?? 0;
       }
-      return parsePower();
-    };
-
-    const parsePower = (): OdeRhsFn => {
-      const base = parsePrimary();
-      if (peek()?.type === 'op' && (peek() as { value: string }).value === '^') {
-        consume();
-        const exp = parseUnary(); // right-associative & supports -y^2 = -(y^2), 2^-3
-        return (x, s) => Math.pow(base(x, s), exp(x, s));
+      const derivMatch = name.match(/^y_?(\d+)$/);
+      if (derivMatch) {
+        const idx = parseInt(derivMatch[1], 10);
+        maxRefDeriv = Math.max(maxRefDeriv, idx);
+        return (_x, s) => s[idx] ?? 0;
       }
-      return base;
-    };
-
-    const parsePrimary = (): OdeRhsFn => {
-      const tok = peek();
-      if (!tok) throw new Error('Неожиданный конец выражения');
-
-      if (tok.type === 'num') {
-        consume();
-        const v = tok.value;
-        return () => v;
-      }
-
-      if (tok.type === 'lparen') {
-        consume();
-        const inner = parseExpr();
-        if (peek()?.type !== 'rparen') throw new Error('Ожидалась закрывающая скобка )');
-        consume();
-        return inner;
-      }
-
-      if (tok.type === 'id') {
-        consume();
-        const name = tok.value;
-        if (name === 'x' || name === 't') return (x) => x;
-        if (name === 'y' || name === 'y0') return (_x, s) => s[0] ?? 0;
-        if (name === 'yp' || name === 'v' || name === 'dy') {
-          maxRefDeriv = Math.max(maxRefDeriv, 1);
-          return (_x, s) => s[1] ?? 0;
-        }
-        if (name === 'ypp' || name === 'a') {
-          maxRefDeriv = Math.max(maxRefDeriv, 2);
-          return (_x, s) => s[2] ?? 0;
-        }
-        if (name === 'yppp') {
-          maxRefDeriv = Math.max(maxRefDeriv, 3);
-          return (_x, s) => s[3] ?? 0;
-        }
-        // Arbitrary derivative y1, y2, y3, y4, ...
-        const derivMatch = name.match(/^y_?(\d+)$/);
-        if (derivMatch) {
-          const idx = parseInt(derivMatch[1], 10);
-          maxRefDeriv = Math.max(maxRefDeriv, idx);
-          return (_x, s) => s[idx] ?? 0;
-        }
-        if (name === 'pi') return () => Math.PI;
-        if (name === 'e') return () => Math.E;
-
-        const fn = MULTI_FUNCS[name];
-        if (fn) {
-          if (peek()?.type === 'lparen') {
-            consume();
-            const arg = parseExpr();
-            if (peek()?.type !== 'rparen') throw new Error(`Ожидалась ) после ${name}(`);
-            consume();
-            return (x, s) => fn(arg(x, s));
-          }
-          const arg = parseUnary();
-          return (x, s) => fn(arg(x, s));
-        }
-        throw new Error(
-          `Неизвестный символ: «${name}» (используйте x, y, y', y'', y^(k) или y1, y2...)`
-        );
-      }
-
-      throw new Error('Синтаксическая ошибка в уравнении');
-    };
-
-    const fn = parseExpr();
-    if (pos < tokens.length) throw new Error('Лишние символы в конце выражения');
-    return { fn, error: null, maxReferencedDerivative: maxRefDeriv };
-  } catch (err: unknown) {
-    return {
-      fn: null,
-      error: err instanceof Error ? err.message : 'Ошибка разбора уравнения',
-      maxReferencedDerivative: 0,
-    };
-  }
+      if (name === 'pi') return () => Math.PI;
+      if (name === 'e') return () => Math.E;
+      return null;
+    },
+    'Введите правую часть уравнения'
+  );
+  return {
+    fn: compiled.fn,
+    error: compiled.error,
+    maxReferencedDerivative: compiled.fn ? maxRefDeriv : 0,
+  };
 }
 
 // ================= ADAPTIVE VECTOR RK45 (ARBITRARY ORDER n >= 1) =================

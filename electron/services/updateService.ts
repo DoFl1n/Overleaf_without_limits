@@ -22,6 +22,29 @@ export const GITHUB_REPO_NAME = 'Overleaf_without_limits';
 export const GITHUB_RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/releases/latest`;
 export const GITHUB_RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/releases/latest`;
 
+const ALLOWED_UPDATE_HOSTS = new Set([
+  'github.com',
+  'api.github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'github-releases.githubusercontent.com',
+]);
+
+/**
+ * Validates that an update download URL uses HTTPS and points only to official GitHub release hosts.
+ */
+export function isAllowedUpdateDownloadUrl(rawUrl: string): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return ALLOWED_UPDATE_HOSTS.has(host) || host.endsWith('.githubusercontent.com');
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Compares two semantic version strings (e.g. "v1.2.10" vs "1.2.3").
  * Returns > 0 if a > b, < 0 if a < b, 0 if equal.
@@ -162,6 +185,9 @@ async function downloadAssetWithProgress(
   expectedSize: number | undefined,
   onProgress: (p: AppUpdateProgress) => void
 ): Promise<void> {
+  if (!isAllowedUpdateDownloadUrl(url)) {
+    throw new Error('Недопустимый URL обновления: разрешены только официальные релизы GitHub HTTPS.');
+  }
   const response = await fetch(url, {
     headers: { 'User-Agent': 'Overleaf-Without-Limits-Updater' },
     redirect: 'follow',

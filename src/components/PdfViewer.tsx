@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
-import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
-import pdfjsWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
+import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   ZoomIn,
   ZoomOut,
@@ -81,6 +81,7 @@ interface PdfPageViewProps {
 
 const ACCEPTED_IMAGE_EXT = /\.(png|jpe?g|gif|webp|pdf|eps)$/i;
 const SINGLE_CLICK_DELAY_MS = 230;
+const EMPTY_BOXES: SyncTexForwardBox[] = [];
 
 const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
   pdfDoc,
@@ -146,11 +147,12 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
 
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries[0]?.isIntersecting) {
-          setIsVisible(true);
+        const entry = entries[0];
+        if (entry) {
+          setIsVisible(entry.isIntersecting);
         }
       },
-      { rootMargin: '500px 0px' }
+      { rootMargin: '900px 0px' }
     );
     observer.observe(el);
 
@@ -160,15 +162,23 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
     };
   }, [pageNumber, registerPageRef]);
 
-  // Force-render immediately if forward SyncTeX or a TOC/link jump targets this page
-  useEffect(() => {
-    if (highlightBoxes.length > 0 || forceRender) {
-      setIsVisible(true);
-    }
-  }, [highlightBoxes, forceRender]);
+  const shouldRender = isVisible || forceRender || highlightBoxes.length > 0;
 
   useEffect(() => {
-    if (!isVisible) return;
+    if (!shouldRender) {
+      cancelPendingLinkClick();
+      const canvas = canvasRef.current;
+      if (canvas && (canvas.width > 0 || canvas.height > 0)) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      if (textLayerRef.current) {
+        textLayerRef.current.innerHTML = '';
+      }
+      setLinks((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+
     let cancelled = false;
     let renderTask: pdfjsLib.RenderTask | null = null;
 
@@ -180,26 +190,45 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
         const viewport = page.getViewport({ scale });
         setDimensions({ width: viewport.width, height: viewport.height });
 
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-
         const dpr = window.devicePixelRatio || 1;
-        canvas.width = Math.floor(viewport.width * dpr);
-        canvas.height = Math.floor(viewport.height * dpr);
-        canvas.style.width = `${viewport.width}px`;
-        canvas.style.height = `${viewport.height}px`;
+        const targetWidth = Math.max(1, Math.floor(viewport.width * dpr));
+        const targetHeight = Math.max(1, Math.floor(viewport.height * dpr));
 
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
+        // Render onto an offscreen canvas first so recompiles/zoom never flash a blank white page
+        const offscreen = document.createElement('canvas');
+        offscreen.width = targetWidth;
+        offscreen.height = targetHeight;
+        const offCtx = offscreen.getContext('2d');
+        if (!offCtx) return;
 
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
         renderTask = page.render({
-          canvasContext: ctx,
+          canvasContext: offCtx,
           viewport,
-          canvas,
+          canvas: offscreen,
         });
         await renderTask.promise;
-        if (cancelled) return;
+        if (cancelled) {
+          offscreen.width = 0;
+          offscreen.height = 0;
+          return;
+        }
+
+        const visibleCanvas = canvasRef.current;
+        if (visibleCanvas) {
+          visibleCanvas.width = targetWidth;
+          visibleCanvas.height = targetHeight;
+          visibleCanvas.style.width = `${viewport.width}px`;
+          visibleCanvas.style.height = `${viewport.height}px`;
+          const vCtx = visibleCanvas.getContext('2d');
+          if (vCtx) {
+            vCtx.setTransform(1, 0, 0, 1, 0, 0);
+            vCtx.clearRect(0, 0, targetWidth, targetHeight);
+            vCtx.drawImage(offscreen, 0, 0);
+          }
+        }
+        offscreen.width = 0;
+        offscreen.height = 0;
 
         // Render lightweight selectable text layer & extract interactive PDF link annotations in parallel
         const [textContent, annotations] = await Promise.all([
@@ -304,7 +333,7 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
         }
       }
     };
-  }, [pdfDoc, pageNumber, scale, isVisible]);
+  }, [pdfDoc, pageNumber, scale, shouldRender, cancelPendingLinkClick]);
 
   const toPdfPoints = (clientX: number, clientY: number) => {
     const el = containerRef.current;
@@ -504,7 +533,7 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
   );
 });
 
-export const PdfViewer: React.FC<PdfViewerProps> = ({
+export const PdfViewer: React.FC<PdfViewerProps> = React.memo(({
   pdfData,
   isCompiling,
   isInsertingImage,
@@ -531,6 +560,20 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     if (el) pageRefs.current.set(page, el);
     else pageRefs.current.delete(page);
   }, []);
+
+  const boxesByPage = useMemo(() => {
+    const map = new Map<number, SyncTexForwardBox[]>();
+    if (!forwardSync?.boxes) return map;
+    for (const box of forwardSync.boxes) {
+      let arr = map.get(box.page);
+      if (!arr) {
+        arr = [];
+        map.set(box.page, arr);
+      }
+      arr.push(box);
+    }
+    return map;
+  }, [forwardSync]);
 
   // Load PDF document from Uint8Array whenever a new compile completes
   useEffect(() => {
@@ -897,8 +940,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
           </div>
         ) : (
           Array.from({ length: numPages }, (_, idx) => idx + 1).map((pageNum) => {
-            const boxesForPage =
-              forwardSync?.boxes.filter((b) => b.page === pageNum) ?? [];
+            const boxesForPage = boxesByPage.get(pageNum) ?? EMPTY_BOXES;
             const isArrivalTarget = arrivalHighlight?.page === pageNum;
             return (
               <PdfPageView
@@ -928,4 +970,4 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       </div>
     </div>
   );
-};
+});

@@ -38,7 +38,7 @@ interface FileTreeProps {
   onRefresh: () => void;
 }
 
-export const FileTree: React.FC<FileTreeProps> = ({
+export const FileTree: React.FC<FileTreeProps> = React.memo(({
   files,
   activeFile,
   mainFile,
@@ -398,4 +398,4 @@ export const FileTree: React.FC<FileTreeProps> = ({
       </div>
     </aside>
   );
-};
+});

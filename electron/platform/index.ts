@@ -175,13 +175,21 @@ const EXECUTABLE_CACHE_TTL_MS = 60_000;
 const executableCache = new Map<string, { value: string | null; expiresAt: number }>();
 
 /**
+ * Clears the cached executable lookup table (useful after installing TeX packages).
+ */
+export function clearExecutableCache(): void {
+  executableCache.clear();
+}
+
+/**
  * Cross-platform executable lookup without spawning external `which`/`where`.
- * Results are cached in memory for 60s to avoid repeated PATH stat storms on SyncTeX/compile.
+ * Positive hits are cached for 60s; negative lookups are NOT cached so newly
+ * installed TeX tools are picked up immediately on the next compile.
  */
 export async function findExecutable(cmd: string): Promise<string | null> {
   const now = Date.now();
   const cached = executableCache.get(cmd);
-  if (cached && cached.expiresAt > now) {
+  if (cached && cached.value && cached.expiresAt > now) {
     return cached.value;
   }
 
@@ -213,7 +221,7 @@ export async function findExecutable(cmd: string): Promise<string | null> {
       }
     }
   }
-  executableCache.set(cmd, { value: null, expiresAt: now + EXECUTABLE_CACHE_TTL_MS });
+  executableCache.delete(cmd);
   return null;
 }
 

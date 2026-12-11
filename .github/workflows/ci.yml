@@ -8,8 +8,12 @@ on:
 
 jobs:
   verify:
-    name: Typecheck, Büchi/PDA Verification & Build
-    runs-on: ubuntu-latest
+    name: ${{ matrix.os }} · Typecheck, Tests, Büchi/PDA & Build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -20,11 +24,20 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Install dependencies
+      - name: Install dependencies (skip Electron binary download in CI)
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
         run: npm ci
+
+      - name: Syntax check POSIX installer (macOS / Linux)
+        if: runner.os != 'Windows'
+        run: bash -n install.sh
 
       - name: TypeScript typecheck
         run: npm run typecheck
+
+      - name: Run Unit Tests
+        run: npm test
 
       - name: Run Formal Verification (Büchi LTL + LaTeX PDA + Math/ODE CFG)
         run: npm run verify:formal

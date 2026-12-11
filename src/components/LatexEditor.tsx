@@ -191,7 +191,7 @@ interface LatexEditorProps {
   onOpenStudioWithSelection?: (action: SelectionPlotAction) => void;
 }
 
-export const LatexEditor: React.FC<LatexEditorProps> = ({
+export const LatexEditor: React.FC<LatexEditorProps> = React.memo(({
   filePath,
   content,
   logs,
@@ -492,4 +492,4 @@ export const LatexEditor: React.FC<LatexEditorProps> = ({
       )}
     </div>
   );
-};
+});

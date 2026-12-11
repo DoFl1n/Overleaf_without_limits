@@ -1,7 +1,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { CustomTemplateInput, TemplateDescriptor, TexEngine } from '../../src/types/api';
-import { getTemplateById, getTemplateDescriptors, type LatexTemplate } from './templates';
+import {
+  escapeLatexText,
+  getTemplateById,
+  getTemplateDescriptors,
+  type LatexTemplate,
+} from './templates';
 
 const CUSTOM_STYLES_FILE = '.owl-custom-styles.json';
 
@@ -13,14 +18,6 @@ const CATEGORY_LABELS: Record<TemplateDescriptor['category'], string> = {
   presentation: 'Презентация',
   basic: 'Свой стиль',
 };
-
-function escapeLatexText(input: string): string {
-  return input
-    .replace(/\\/g, '\\textbackslash{}')
-    .replace(/([#$%&_{}])/g, '\\$1')
-    .replace(/\^/g, '\\textasciicircum{}')
-    .replace(/~/g, '\\textasciitilde{}');
-}
 
 function extractTagsFromPreamble(source: string): string[] {
   const found = new Set<string>();
@@ -109,7 +106,7 @@ export async function listAllTemplates(workspaceDir: string): Promise<TemplateDe
   return [...custom, ...getTemplateDescriptors()];
 }
 
-function detectRequiredEngine(sourceTex: string, requested?: TexEngine): TexEngine {
+export function detectRequiredEngine(sourceTex: string, requested?: TexEngine): TexEngine {
   // Strip % comments so commented-out fontspec lines do not trigger LuaLaTeX
   const uncommented = sourceTex
     .split(/\r?\n/)

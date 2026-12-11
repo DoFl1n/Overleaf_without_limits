@@ -221,7 +221,12 @@ export class AgentApiServer {
   ): Promise<void> {
     const authHeader = req.headers.authorization || '';
     const expected = `Bearer ${this.token}`;
-    if (authHeader !== expected) {
+    const authBuf = Buffer.from(authHeader, 'utf8');
+    const expectedBuf = Buffer.from(expected, 'utf8');
+    const authorized =
+      authBuf.length === expectedBuf.length &&
+      crypto.timingSafeEqual(authBuf, expectedBuf);
+    if (!authorized) {
       sendJson(res, 401, {
         error: 'Unauthorized. Pass Authorization: Bearer <token> from ~/.overleaf-without-limits/api.json',
       });

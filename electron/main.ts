@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import fs from 'node:fs/promises';
 import {
   getWindowChromeOptions,
@@ -60,6 +61,20 @@ let activeProjectContext: {
   engine: TexEngine;
 } | null = null;
 let agentApiServer: AgentApiServer | null = null;
+let lastCheckedUpdate: AppUpdateInfo | null = null;
+
+function isAllowedAppNavigation(targetUrl: string): boolean {
+  const devUrl = process.env.ELECTRON_DEV_URL;
+  if (devUrl) {
+    try {
+      return new URL(targetUrl).origin === new URL(devUrl).origin;
+    } catch {
+      return false;
+    }
+  }
+  const indexUrl = pathToFileURL(path.join(__dirname, '../dist/index.html')).href;
+  return targetUrl === indexUrl || targetUrl.startsWith(`${indexUrl}#`);
+}
 
 function createWindow() {
   const iconPath = path.resolve(__dirname, '../assets/AppIcon.png');
@@ -78,6 +93,19 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: false,
     },
+  });
+
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!isAllowedAppNavigation(url)) {
+      event.preventDefault();
+    }
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      shell.openExternal(url).catch(() => {});
+    }
+    return { action: 'deny' };
   });
 
   const devUrl = process.env.ELECTRON_DEV_URL;
@@ -128,18 +156,25 @@ function registerIpcHandlers() {
 
   ipcMain.handle('update:check', async () => {
     const appRoot = app.getAppPath();
-    return checkForAppUpdates(app.getVersion(), appRoot, app.isPackaged);
+    lastCheckedUpdate = await checkForAppUpdates(app.getVersion(), appRoot, app.isPackaged);
+    return lastCheckedUpdate;
   });
 
-  ipcMain.handle('update:apply', async (_e, info: AppUpdateInfo) => {
+  ipcMain.handle('update:apply', async (_e, _clientInfo?: AppUpdateInfo) => {
     const appRoot = app.getAppPath();
+    // Always re-use main-process-verified update metadata (never trust arbitrary URLs from renderer)
+    const verifiedInfo =
+      lastCheckedUpdate ??
+      (await checkForAppUpdates(app.getVersion(), appRoot, app.isPackaged));
+    lastCheckedUpdate = verifiedInfo;
+
     const emitProgress = (progress: AppUpdateProgress) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('update:progress', progress);
       }
     };
 
-    const result = await applyAppUpdate(info, {
+    const result = await applyAppUpdate(verifiedInfo, {
       projectRoot: appRoot,
       isPackaged: app.isPackaged,
       downloadsDir: app.getPath('downloads'),
@@ -155,7 +190,7 @@ function registerIpcHandlers() {
 
     if (result.success && result.willRelaunch) {
       const isWindowsExeInstaller =
-        info.installMode === 'auto-installer' &&
+        verifiedInfo.installMode === 'auto-installer' &&
         Boolean(result.downloadedPath?.toLowerCase().endsWith('.exe'));
       setTimeout(() => {
         if (!isWindowsExeInstaller) {
@@ -246,12 +281,18 @@ function registerIpcHandlers() {
   );
 
   ipcMain.handle('shell:reveal', async (_e, targetPath: string) => {
+    if (typeof targetPath !== 'string' || !targetPath.trim()) {
+      await shell.openPath(getProjectsWorkspaceDir());
+      return;
+    }
+    const cleanPath = path.resolve(targetPath.trim());
     try {
-      const st = await fs.stat(targetPath);
-      if (st.isDirectory()) {
-        await shell.openPath(targetPath);
+      const st = await fs.stat(cleanPath);
+      // Never execute files or macOS bundles (.app/.bundle/.pkg/.framework) via shell.openPath
+      if (st.isDirectory() && !/\.(app|bundle|pkg|framework)$/i.test(cleanPath)) {
+        await shell.openPath(cleanPath);
       } else {
-        shell.showItemInFolder(targetPath);
+        shell.showItemInFolder(cleanPath);
       }
     } catch {
       await shell.openPath(getProjectsWorkspaceDir());
@@ -656,27 +697,42 @@ function registerIpcHandlers() {
   );
 }
 
-app.whenReady().then(async () => {
-  if (app.dock) {
-    const dockIcon = path.resolve(__dirname, '../assets/AppIcon.png');
-    try {
-      app.dock.setIcon(dockIcon);
-    } catch {
-      // ignore if icon unavailable
-    }
-  }
-  registerIpcHandlers();
-  createWindow();
-  await initAgentApiServer().start().catch((err) => {
-    console.error('Failed to start local Agent API server:', err);
-  });
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    } else if (app.isReady()) {
       createWindow();
     }
   });
-});
+
+  app.whenReady().then(async () => {
+    if (app.dock) {
+      const dockIcon = path.resolve(__dirname, '../assets/AppIcon.png');
+      try {
+        app.dock.setIcon(dockIcon);
+      } catch {
+        // ignore if icon unavailable
+      }
+    }
+    registerIpcHandlers();
+    createWindow();
+    await initAgentApiServer().start().catch((err) => {
+      console.error('Failed to start local Agent API server:', err);
+    });
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow();
+      }
+    });
+  });
+}
 
 app.on('before-quit', () => {
   agentApiServer?.stop().catch(() => {});

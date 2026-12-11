@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
-import { execTool, findExecutable, normalizeForCompare } from '../platform';
+import path from 'node:path';
+import { execTool, findExecutable, getEnhancedEnv, normalizeForCompare } from '../platform';
 import { getCompiledPaths } from './synctexService';
 import { BUILD_DIR_NAME } from './projectService';
 import { getProprietaryFontHint, installFontFromGoogleFonts } from './fontInstaller';
@@ -345,7 +346,7 @@ async function runSingleCompile(req: CompileRequest): Promise<{
   pdfPath: string;
   pdfData?: Uint8Array;
 }> {
-  const { buildDir, pdfPath, logPath } = getCompiledPaths(req.projectRoot, req.mainFile);
+  const { buildDir, pdfPath, logPath, jobName } = getCompiledPaths(req.projectRoot, req.mainFile);
   await fs.mkdir(buildDir, { recursive: true });
 
   // latexmk requires Perl (Windows MiKTeX often ships latexmk.exe stub without perl.exe)
@@ -382,9 +383,92 @@ async function runSingleCompile(req: CompileRequest): Promise<{
     const pass1 = await runPass();
     let out = pass1.out;
     let ok = pass1.ok;
+    let needsExtraPasses = false;
 
-    // Run a second pass if TOC/labels/cross-references need stabilization
-    if (ok && /Rerun to get|Label\(s\) may have changed|Table of contents/i.test(pass1.out)) {
+    if (ok) {
+      // Bibliography support (biblatex/biber or classic bibtex) without latexmk/Perl
+      const bcfPath = path.join(buildDir, `${jobName}.bcf`);
+      const auxPath = path.join(buildDir, `${jobName}.aux`);
+      const idxPath = path.join(buildDir, `${jobName}.idx`);
+
+      let hasBcf = false;
+      try {
+        await fs.access(bcfPath);
+        hasBcf = true;
+      } catch {
+        hasBcf = false;
+      }
+
+      if (hasBcf && (await findExecutable('biber'))) {
+        try {
+          const bibRes = await execTool(
+            'biber',
+            ['--input-directory', BUILD_DIR_NAME, '--output-directory', BUILD_DIR_NAME, jobName],
+            { cwd: req.projectRoot, timeout: 60000 }
+          );
+          out += `\n--- BIBER ---\n${bibRes.stdout}\n${bibRes.stderr}`;
+          needsExtraPasses = true;
+        } catch (err: unknown) {
+          const e = err as { stdout?: string; stderr?: string; message?: string };
+          out += `\n--- BIBER WARNING ---\n${e.stdout || ''}\n${e.stderr || ''}\n${e.message || ''}`;
+        }
+      } else {
+        try {
+          const auxText = await fs.readFile(auxPath, 'utf8');
+          if (/\\bibdata\{|\\citation\{/.test(auxText) && (await findExecutable('bibtex'))) {
+            const baseEnv = getEnhancedEnv();
+            const absRoot = path.resolve(req.projectRoot);
+            const bibInputs = baseEnv.BIBINPUTS
+              ? `${absRoot}${path.delimiter}${baseEnv.BIBINPUTS}`
+              : `${absRoot}${path.delimiter}`;
+            const bstInputs = baseEnv.BSTINPUTS
+              ? `${absRoot}${path.delimiter}${baseEnv.BSTINPUTS}`
+              : `${absRoot}${path.delimiter}`;
+            try {
+              const bibRes = await execTool('bibtex', [jobName], {
+                cwd: buildDir,
+                env: { ...baseEnv, BIBINPUTS: bibInputs, BSTINPUTS: bstInputs },
+                timeout: 60000,
+              });
+              out += `\n--- BIBTEX ---\n${bibRes.stdout}\n${bibRes.stderr}`;
+              needsExtraPasses = true;
+            } catch (err: unknown) {
+              const e = err as { stdout?: string; stderr?: string; message?: string };
+              out += `\n--- BIBTEX WARNING ---\n${e.stdout || ''}\n${e.stderr || ''}\n${e.message || ''}`;
+            }
+          }
+        } catch {
+          // .aux not present
+        }
+      }
+
+      // Subject index (makeindex)
+      try {
+        await fs.access(idxPath);
+        if (await findExecutable('makeindex')) {
+          const idxRes = await execTool('makeindex', [`${jobName}.idx`], {
+            cwd: buildDir,
+            timeout: 60000,
+          });
+          out += `\n--- MAKEINDEX ---\n${idxRes.stdout}\n${idxRes.stderr}`;
+          needsExtraPasses = true;
+        }
+      } catch {
+        // no index file or makeindex error
+      }
+    }
+
+    if (ok && needsExtraPasses) {
+      const pass2 = await runPass();
+      out += `\n--- PASS 2 (after bib/idx) ---\n${pass2.out}`;
+      ok = pass2.ok;
+      if (ok) {
+        const pass3 = await runPass();
+        out += `\n--- PASS 3 (refs settle) ---\n${pass3.out}`;
+        ok = pass3.ok;
+      }
+    } else if (ok && /Rerun to get|Label\(s\) may have changed|Table of contents/i.test(pass1.out)) {
+      // Run a second pass if TOC/labels/cross-references need stabilization
       const pass2 = await runPass();
       out += `\n--- PASS 2 ---\n${pass2.out}`;
       ok = pass2.ok;

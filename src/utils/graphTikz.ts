@@ -1,3 +1,5 @@
+import { compileParameterizedMathExpr } from './mathExpr';
+
 export interface Point2D {
   x: number;
   y: number;
@@ -99,224 +101,20 @@ export interface GraphSceneConfig {
 
 // ================= SAFE MATH EXPRESSION PARSER =================
 
-type Token =
-  | { type: 'num'; value: number }
-  | { type: 'id'; value: string }
-  | { type: 'op'; value: string }
-  | { type: 'lparen' }
-  | { type: 'rparen' };
-
-function tokenize(input: string): Token[] {
-  const tokens: Token[] = [];
-  let i = 0;
-  const s = input.trim();
-
-  while (i < s.length) {
-    const ch = s[i];
-    if (/\s/.test(ch)) {
-      i++;
-      continue;
-    }
-    if (/[0-9.]/.test(ch)) {
-      let numStr = '';
-      let seenDot = false;
-      while (i < s.length && (/[0-9]/.test(s[i]) || (s[i] === '.' && !seenDot))) {
-        if (s[i] === '.') seenDot = true;
-        numStr += s[i++];
-      }
-      const val = parseFloat(numStr);
-      if (Number.isNaN(val)) throw new Error(`Некорректное число: ${numStr}`);
-      tokens.push({ type: 'num', value: val });
-      continue;
-    }
-    if (/[a-zA-Z_]/.test(ch)) {
-      let id = '';
-      while (i < s.length && /[a-zA-Z0-9_]/.test(s[i])) {
-        id += s[i++];
-      }
-      tokens.push({ type: 'id', value: id.toLowerCase() });
-      continue;
-    }
-    if ('+-*/^'.includes(ch)) {
-      tokens.push({ type: 'op', value: ch });
-      i++;
-      continue;
-    }
-    if (ch === '(') {
-      tokens.push({ type: 'lparen' });
-      i++;
-      continue;
-    }
-    if (ch === ')') {
-      tokens.push({ type: 'rparen' });
-      i++;
-      continue;
-    }
-    throw new Error(`Неизвестный символ: «${ch}»`);
-  }
-
-  // Insert implicit multiplication tokens: 2x -> 2*x, 2sin(x) -> 2*sin(x), )( -> )*(, x(x+1) -> x*(x+1)
-  const FUNCTIONS = new Set([
-    'sin', 'cos', 'tan', 'tg', 'cot', 'ctg',
-    'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh',
-    'exp', 'ln', 'log', 'log10', 'sqrt', 'cbrt', 'abs', 'floor', 'ceil', 'sign', 'sgn',
-  ]);
-
-  const out: Token[] = [];
-  for (let k = 0; k < tokens.length; k++) {
-    const prev = out[out.length - 1];
-    const curr = tokens[k];
-    if (prev) {
-      const prevIsValue =
-        prev.type === 'num' ||
-        prev.type === 'rparen' ||
-        (prev.type === 'id' && !FUNCTIONS.has(prev.value));
-      const currStartsFactor =
-        curr.type === 'id' || curr.type === 'lparen' || curr.type === 'num';
-      if (prevIsValue && currStartsFactor) {
-        out.push({ type: 'op', value: '*' });
-      }
-    }
-    out.push(curr);
-  }
-  return out;
-}
-
-const MATH_FUNCS: Record<string, (v: number) => number> = {
-  sin: Math.sin,
-  cos: Math.cos,
-  tan: Math.tan,
-  tg: Math.tan,
-  cot: (v) => 1 / Math.tan(v),
-  ctg: (v) => 1 / Math.tan(v),
-  asin: Math.asin,
-  acos: Math.acos,
-  atan: Math.atan,
-  sinh: Math.sinh,
-  cosh: Math.cosh,
-  tanh: Math.tanh,
-  exp: Math.exp,
-  ln: Math.log,
-  log: Math.log,
-  log10: Math.log10,
-  sqrt: Math.sqrt,
-  cbrt: Math.cbrt,
-  abs: Math.abs,
-  floor: Math.floor,
-  ceil: Math.ceil,
-  sign: Math.sign,
-  sgn: Math.sign,
-};
-
 export function compileMathExpr(expr: string): {
   fn: ((x: number) => number) | null;
   error: string | null;
 } {
-  try {
-    const tokens = tokenize(expr);
-    if (tokens.length === 0) return { fn: null, error: 'Введите формулу' };
-
-    let pos = 0;
-    const peek = () => tokens[pos];
-    const consume = () => tokens[pos++];
-
-    const parseExpr = (): ((x: number) => number) => {
-      let left = parseTerm();
-      while (peek()?.type === 'op' && (peek() as { value: string }).value.match(/^[+-]$/)) {
-        const op = (consume() as { value: string }).value;
-        const right = parseTerm();
-        const prev = left;
-        left = op === '+' ? (x) => prev(x) + right(x) : (x) => prev(x) - right(x);
-      }
-      return left;
-    };
-
-    const parseTerm = (): ((x: number) => number) => {
-      let left = parseUnary();
-      while (peek()?.type === 'op' && (peek() as { value: string }).value.match(/^[*/]$/)) {
-        const op = (consume() as { value: string }).value;
-        const right = parseUnary();
-        const prev = left;
-        left = op === '*' ? (x) => prev(x) * right(x) : (x) => prev(x) / right(x);
-      }
-      return left;
-    };
-
-    const parseUnary = (): ((x: number) => number) => {
-      const tok = peek();
-      if (tok?.type === 'op' && (tok.value === '+' || tok.value === '-')) {
-        consume();
-        const operand = parseUnary();
-        return tok.value === '-' ? (x) => -operand(x) : operand;
-      }
-      return parsePower();
-    };
-
-    const parsePower = (): ((x: number) => number) => {
-      const base = parsePrimary();
-      if (peek()?.type === 'op' && (peek() as { value: string }).value === '^') {
-        consume();
-        const exp = parseUnary(); // right-associative & supports 2^-3, -x^2 = -(x^2)
-        return (x) => Math.pow(base(x), exp(x));
-      }
-      return base;
-    };
-
-    const parsePrimary = (): ((x: number) => number) => {
-      const tok = peek();
-      if (!tok) throw new Error('Неожиданный конец выражения');
-
-      if (tok.type === 'num') {
-        consume();
-        const v = tok.value;
-        return () => v;
-      }
-
-      if (tok.type === 'lparen') {
-        consume();
-        const inner = parseExpr();
-        if (peek()?.type !== 'rparen') throw new Error('Ожидалась закрывающая скобка )');
-        consume();
-        return inner;
-      }
-
-      if (tok.type === 'id') {
-        consume();
-        const name = tok.value;
-        if (name === 'x') return (x) => x;
-        if (name === 'pi') return () => Math.PI;
-        if (name === 'e') return () => Math.E;
-
-        const fn = MATH_FUNCS[name];
-        if (fn) {
-          if (peek()?.type === 'lparen') {
-            consume();
-            const arg = parseExpr();
-            if (peek()?.type !== 'rparen') throw new Error(`Ожидалась ) после ${name}(`);
-            consume();
-            return (x) => fn(arg(x));
-          }
-          // Allow sin x without parentheses
-          const arg = parseUnary();
-          return (x) => fn(arg(x));
-        }
-        throw new Error(`Неизвестная функция или константа: «${name}»`);
-      }
-
-      throw new Error('Синтаксическая ошибка в формуле');
-    };
-
-    const fn = parseExpr();
-    if (pos < tokens.length) {
-      throw new Error('Лишние символы в конце формулы');
-    }
-    return { fn, error: null };
-  } catch (err: unknown) {
-    return {
-      fn: null,
-      error: err instanceof Error ? err.message : 'Ошибка разбора формулы',
-    };
-  }
+  return compileParameterizedMathExpr<[number]>(
+    expr,
+    (name) => {
+      if (name === 'x') return (x) => x;
+      if (name === 'pi') return () => Math.PI;
+      if (name === 'e') return () => Math.E;
+      return null;
+    },
+    'Введите формулу'
+  );
 }
 
 // ================= SAMPLING & CURVE SIMPLIFICATION =================
