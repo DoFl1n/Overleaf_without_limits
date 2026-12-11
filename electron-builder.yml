@@ -8,6 +8,7 @@ files:
   - dist-electron/**/*
   - assets/AppIcon.png
   - assets/AppIcon.icns
+  - assets/AppIcon.ico
   - package.json
 extraResources:
   - from: mcp
@@ -29,7 +30,7 @@ mac:
         - arm64
         - x64
 win:
-  icon: assets/AppIcon.png
+  icon: assets/AppIcon.ico
   target:
     - target: nsis
       arch:
@@ -47,6 +48,7 @@ portable:
   artifactName: Overleaf-Without-Limits-Portable-${version}-win-${arch}.${ext}
 linux:
   category: Office
+  maintainer: DoFl1n <DoFl1n@gmail.com>
   icon: assets/AppIcon.png
   artifactName: Overleaf-Without-Limits-${version}-linux-${arch}.${ext}
   target:

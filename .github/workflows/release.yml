@@ -77,6 +77,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: build
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - name: Download all OS installers
@@ -84,6 +85,10 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+
+      - name: List collected release artifacts
+        shell: bash
+        run: ls -la artifacts || true
 
       - name: Determine release tag
         id: tag
@@ -101,6 +106,7 @@ jobs:
           tag_name: ${{ steps.tag.outputs.name }}
           name: "Overleaf Without Limits ${{ steps.tag.outputs.name }}"
           generate_release_notes: true
+          fail_on_unmatched_files: false
           files: |
             artifacts/*.dmg
             artifacts/*.zip
