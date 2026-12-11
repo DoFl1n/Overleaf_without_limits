@@ -136,9 +136,14 @@ export const LogPanel: React.FC<LogPanelProps> = ({
                       {entry.message}
                     </span>
                     {entry.line && (
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/30 text-[10px] font-mono text-slate-300">
+                      <span
+                        title={entry.file ? `${entry.file}:${entry.line}` : `строка ${entry.line}`}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/30 text-[10px] font-mono text-slate-300 shrink-0"
+                      >
                         <FileCode2 className="w-3 h-3" />
-                        {entry.file ? `${entry.file}:` : 'стр. '}
+                        {entry.file
+                          ? `${entry.file.split('/').pop() || entry.file}:`
+                          : 'стр. '}
                         {entry.line}
                       </span>
                     )}

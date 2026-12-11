@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { CustomTemplateInput, TemplateDescriptor } from '../../src/types/api';
+import type { CustomTemplateInput, TemplateDescriptor, TexEngine } from '../../src/types/api';
 import { getTemplateById, getTemplateDescriptors, type LatexTemplate } from './templates';
 
 const CUSTOM_STYLES_FILE = '.owl-custom-styles.json';
@@ -109,6 +109,37 @@ export async function listAllTemplates(workspaceDir: string): Promise<TemplateDe
   return [...custom, ...getTemplateDescriptors()];
 }
 
+function detectRequiredEngine(sourceTex: string, requested?: TexEngine): TexEngine {
+  // Strip % comments so commented-out fontspec lines do not trigger LuaLaTeX
+  const uncommented = sourceTex
+    .split(/\r?\n/)
+    .map((line) => line.replace(/(^|[^\\])%.*$/, '$1'))
+    .join('\n');
+
+  // If the document itself handles \ifPDFTeX branching, respect the requested engine
+  const hasEngineBranch = /\\ifPDFTeX\b|\\ifluatex\b|\\ifxetex\b/.test(uncommented);
+  if (hasEngineBranch) {
+    return requested || 'pdflatex';
+  }
+
+  const needsLuaOnly = /\\usepackage(?:\[[^\]]*\])?\{[^}]*\bluacode\b[^}]*\}|\\directlua\b/.test(
+    uncommented
+  );
+  if (needsLuaOnly) {
+    return 'lualatex';
+  }
+
+  const needsUnicodeEngine =
+    /\\usepackage(?:\[[^\]]*\])?\{[^}]*\b(fontspec|unicode-math|polyglossia)\b[^}]*\}|\\set(main|sans|mono|math)font\b/.test(
+      uncommented
+    );
+  if (needsUnicodeEngine) {
+    return requested === 'xelatex' ? 'xelatex' : 'lualatex';
+  }
+
+  return requested || 'pdflatex';
+}
+
 export async function saveCustomTemplate(
   workspaceDir: string,
   input: CustomTemplateInput
@@ -130,7 +161,7 @@ export async function saveCustomTemplate(
       'Пользовательский стиль оформления, созданный из вашей преамбулы LaTeX.',
     tags: extractTagsFromPreamble(input.sourceTex),
     accent: input.accent || '#10b981',
-    recommendedEngine: input.recommendedEngine || 'pdflatex',
+    recommendedEngine: detectRequiredEngine(input.sourceTex, input.recommendedEngine),
     isCustom: true,
     sourceTex: input.sourceTex,
     previewKind: 'custom',
@@ -164,6 +195,7 @@ export async function resolveTemplateById(
   if (found && found.sourceTex) {
     return {
       ...found,
+      recommendedEngine: detectRequiredEngine(found.sourceTex, found.recommendedEngine),
       generateTex: (title, author) =>
         buildTexFromCustomSource(found.sourceTex!, title, author),
     };

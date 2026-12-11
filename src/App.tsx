@@ -240,15 +240,22 @@ export default function App() {
 
       setIsCompiling(true);
       try {
+        const requestedEngine = overrideEngine ?? engine;
         const res = await window.api.compile({
           projectRoot: proj.rootPath,
           mainFile: proj.mainFile,
-          engine: overrideEngine ?? engine,
+          engine: requestedEngine,
           autoInstallPackages,
         });
         // Discard stale compile results if user switched projects or started a newer compile
         if (projectSessionRef.current !== mySession || compileSeqRef.current !== myCompileSeq) {
           return;
+        }
+        if (res.engine && res.engine !== requestedEngine) {
+          setEngine(res.engine);
+          showToast(
+            `Стиль требует ${res.engine === 'lualatex' ? 'LuaLaTeX' : 'XeLaTeX'} — движок переключён автоматически`
+          );
         }
         setLogs(res.logs);
         setRawLog(res.rawLog);

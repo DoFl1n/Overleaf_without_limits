@@ -110,6 +110,19 @@ function getPathEnvKey(env: NodeJS.ProcessEnv): string {
   return 'PATH';
 }
 
+export function getUserFontsDir(platformOs: PlatformOS = currentPlatform.os): string {
+  const home = os.homedir();
+  if (platformOs === 'macos') {
+    return path.join(home, 'Library', 'Fonts', 'OverleafWithoutLimits');
+  }
+  if (platformOs === 'windows') {
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    return path.join(localAppData, 'OverleafWithoutLimits', 'Fonts');
+  }
+  const dataHome = process.env.XDG_DATA_HOME || path.join(home, '.local', 'share');
+  return path.join(dataHome, 'fonts', 'overleaf-without-limits');
+}
+
 export function getEnhancedEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   const key = getPathEnvKey(env);
@@ -128,7 +141,34 @@ export function getEnhancedEnv(): NodeJS.ProcessEnv {
   }
 
   env[key] = parts.join(path.delimiter);
+
+  // Expose our zero-sudo user fonts folder to TeX Live / MiKTeX (LuaLaTeX & XeLaTeX)
+  // Trailing path.delimiter preserves TeX's default system OSFONTDIR search list.
+  const userFonts = `${getUserFontsDir()}//`;
+  const existingOsFontDir = env.OSFONTDIR || '';
+  if (!existingOsFontDir.includes(getUserFontsDir())) {
+    env.OSFONTDIR = existingOsFontDir
+      ? `${userFonts}${path.delimiter}${existingOsFontDir}`
+      : `${userFonts}${path.delimiter}`;
+  }
+
   return env;
+}
+
+/**
+ * Refreshes OS / TeX font caches after auto-downloading new .ttf/.otf fonts.
+ */
+export async function refreshOsFontCache(fontsDir: string = getUserFontsDir()): Promise<void> {
+  if (currentPlatform.isLinux) {
+    const fcCache = await findExecutable('fc-cache');
+    if (fcCache) {
+      await execTool('fc-cache', ['-f', fontsDir], { timeout: 20_000 }).catch(() => {});
+    }
+  }
+  const luaotfload = await findExecutable('luaotfload-tool');
+  if (luaotfload) {
+    await execTool('luaotfload-tool', ['--update'], { timeout: 30_000 }).catch(() => {});
+  }
 }
 
 const EXECUTABLE_CACHE_TTL_MS = 60_000;

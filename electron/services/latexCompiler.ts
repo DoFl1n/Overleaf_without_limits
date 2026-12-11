@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import { execTool, findExecutable, normalizeForCompare } from '../platform';
 import { getCompiledPaths } from './synctexService';
 import { BUILD_DIR_NAME } from './projectService';
+import { getProprietaryFontHint, installFontFromGoogleFonts } from './fontInstaller';
 import type {
   CompileRequest,
   CompileResult,
@@ -45,16 +46,47 @@ function getLatexmkEngineFlags(engine: TexEngine): string[] {
   }
 }
 
+/**
+ * Rejoins TeX's hard 79-column line wraps so long paths/error messages
+ * (e.g. `fontspec.sty:101: Fatal Package fontspec Error: ...`) aren't cut off mid-word.
+ */
+function unwrapTexLogLines(rawLog: string): string[] {
+  const rawLines = rawLog.split(/\r?\n/);
+  const joined: string[] = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    let current = rawLines[i];
+    // TeX wraps lines strictly at 79 chars (sometimes 78/80 depending on CR/build)
+    while (
+      current.length >= 78 &&
+      current.length <= 80 &&
+      i + 1 < rawLines.length &&
+      rawLines[i + 1].length > 0 &&
+      !rawLines[i + 1].startsWith('! ') &&
+      !rawLines[i + 1].startsWith('l.') &&
+      !/^--- /.test(rawLines[i + 1])
+    ) {
+      i++;
+      current += rawLines[i];
+    }
+    joined.push(current);
+  }
+  return joined;
+}
+
 export function parseLatexLog(rawLog: string): {
   logs: LogEntry[];
   missingPackages: string[];
+  missingFonts: string[];
+  requiresUnicodeEngine: boolean;
 } {
   const logs: LogEntry[] = [];
   const missingSet = new Set<string>();
+  const missingFontsSet = new Set<string>();
   const seenKeys = new Set<string>();
   let missingCyrillicGlyphs = 0;
+  let requiresUnicodeEngine = false;
 
-  const lines = rawLog.split(/\r?\n/);
+  const lines = unwrapTexLogLines(rawLog);
 
   const pushEntry = (entry: LogEntry) => {
     const key = `${entry.severity}|${entry.file ?? ''}|${entry.line ?? ''}|${entry.message}`;
@@ -66,6 +98,15 @@ export function parseLatexLog(rawLog: string): {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
+    // Detect pdfLaTeX used on a fontspec / unicode-math / luacode document
+    if (
+      /fontspec package requires either XeTeX or LuaTeX|requires XeTeX or LuaTeX|luacode.*requires LuaTeX|unicode-math.*requires XeTeX or LuaTeX/i.test(
+        line
+      )
+    ) {
+      requiresUnicodeEngine = true;
+    }
+
     // Missing .sty / .cls package detection
     const missingFileMatch = line.match(/LaTeX Error:\s*File [`']([^'`]+)['`] not found/i);
     if (missingFileMatch) {
@@ -74,10 +115,27 @@ export function parseLatexLog(rawLog: string): {
       missingSet.add(pkgName);
     }
 
-    // Missing font detection
-    const fontMatch = line.match(/Font .*?=([^\s]+) at .* not loadable/i);
-    if (fontMatch) {
-      missingSet.add(fontMatch[1].trim());
+    // Missing OpenType/TrueType font detection (fontspec / luaotfload / XeTeX)
+    const fontspecMissing =
+      line.match(/Package fontspec Error:\s*The font ["'`]([^"'`]+)["'`]\s*cannot be found/i) ||
+      line.match(/Font ["']([^"']+)["'] not found/i) ||
+      line.match(/Cannot find font ["'`]([^"'`]+)["'`]/i) ||
+      line.match(/Font .*?=name:([^:;[\]]+).* not loadable/i);
+    if (fontspecMissing) {
+      const fontName = fontspecMissing[1].trim();
+      if (fontName && !fontName.startsWith('\\')) {
+        missingFontsSet.add(fontName);
+        missingSet.add(fontName);
+      }
+    } else {
+      // Classic TeX TFM font detection
+      const fontMatch = line.match(/Font .*?=([^\s:;[\]]+) at .* not loadable/i);
+      if (fontMatch) {
+        const name = fontMatch[1].trim().replace(/^\[|\]$/g, '');
+        if (name && !name.startsWith('\\')) {
+          missingSet.add(name);
+        }
+      }
     }
 
     // Missing Cyrillic glyphs (common when compiling a pdfLaTeX T2A doc with LuaLaTeX/XeLaTeX)
@@ -90,8 +148,16 @@ export function parseLatexLog(rawLog: string): {
     if (fleMatch) {
       const file = fleMatch[1].replace(/\\/g, '/').replace(/^\.\//, '');
       const lineNum = parseInt(fleMatch[2], 10);
-      const message = fleMatch[3].trim();
+      let message = fleMatch[3].trim();
+      // Pull next continuation line if message looks like a multi-line LaTeX/fontspec error
       const nextLine = lines[i + 1]?.trim();
+      if (
+        nextLine &&
+        (nextLine.startsWith('(') ||
+          /The font |requires either XeTeX|cannot be found/i.test(nextLine))
+      ) {
+        message = `${message} ${nextLine.replace(/^\([^)]+\)\s*/, '')}`.trim();
+      }
       pushEntry({
         severity: 'error',
         file,
@@ -104,9 +170,13 @@ export function parseLatexLog(rawLog: string): {
 
     // 2. Classic TeX error: ! LaTeX Error: ...
     if (line.startsWith('! ')) {
-      const message = line.slice(2).trim();
+      let message = line.slice(2).trim();
       let lineNum: number | undefined;
       for (let j = i + 1; j < Math.min(i + 6, lines.length); j++) {
+        const sub = lines[j].trim();
+        if (/The font |requires either XeTeX|cannot be found/i.test(sub) && !message.includes(sub)) {
+          message = `${message} ${sub.replace(/^\([^)]+\)\s*/, '')}`.trim();
+        }
         const lMatch = lines[j].match(/^l\.(\d+)\b/);
         if (lMatch) {
           lineNum = parseInt(lMatch[1], 10);
@@ -164,56 +234,109 @@ export function parseLatexLog(rawLog: string): {
     });
   }
 
+  for (const fontName of missingFontsSet) {
+    const hint = getProprietaryFontHint(fontName);
+    if (hint) {
+      pushEntry({
+        severity: 'warning',
+        message: hint,
+        raw: hint,
+      });
+    }
+  }
+
   return {
     logs,
     missingPackages: Array.from(missingSet),
+    missingFonts: Array.from(missingFontsSet),
+    requiresUnicodeEngine,
   };
 }
 
 export async function installTexPackage(packageName: string): Promise<InstallPackageResult> {
-  const cleanName = packageName.replace(/[^a-zA-Z0-9._-]/g, '');
+  const trimmed = packageName.trim();
+  const looksLikeFontFamily = /[\sA-Z]/.test(trimmed) || /\.(ttf|otf)$/i.test(trimmed);
+
+  // 1. For font names (e.g. "Montserrat", "PT Serif", "JetBrains Mono"), try zero-sudo Google Fonts first
+  if (looksLikeFontFamily) {
+    const fontRes = await installFontFromGoogleFonts(trimmed, { force: true });
+    if (fontRes.installed) {
+      return {
+        success: true,
+        packageName: trimmed,
+        output: fontRes.message,
+      };
+    }
+  }
+
+  const cleanName = trimmed.replace(/[^a-zA-Z0-9._-]/g, '');
   if (!cleanName) {
     return {
       success: false,
       packageName,
-      output: 'Некорректное имя пакета.',
+      output: 'Некорректное имя пакета или шрифта.',
     };
   }
 
   const hasTlmgr = Boolean(await findExecutable('tlmgr'));
   const hasMpm = !hasTlmgr && Boolean(await findExecutable('mpm'));
 
-  if (!hasTlmgr && !hasMpm) {
-    return {
-      success: false,
-      packageName: cleanName,
-      output: 'Не найден менеджер пакетов TeX (tlmgr или MiKTeX mpm).',
-    };
+  if (hasTlmgr || hasMpm) {
+    const cmd = hasTlmgr ? 'tlmgr' : 'mpm';
+    const args = hasTlmgr ? ['install', cleanName] : [`--install=${cleanName}`];
+
+    try {
+      const { stdout, stderr } = await execTool(cmd, args, { timeout: 120000 });
+      return {
+        success: true,
+        packageName: cleanName,
+        output: `${stdout}\n${stderr}`.trim(),
+      };
+    } catch (err: unknown) {
+      const e = err as { stdout?: string; stderr?: string; message?: string };
+      const combined = `${e.stdout || ''}\n${e.stderr || ''}\n${e.message || ''}`.trim();
+
+      // Fallback to Google Fonts for single-word lowercase font names (e.g. "inter", "roboto", "lora")
+      if (!looksLikeFontFamily) {
+        const fontRes = await installFontFromGoogleFonts(trimmed, { force: true });
+        if (fontRes.installed) {
+          return {
+            success: true,
+            packageName: trimmed,
+            output: fontRes.message,
+          };
+        }
+      }
+
+      const needsElevation = /permission denied|not writable|administrator|sudo|access is denied/i.test(
+        combined
+      );
+      return {
+        success: false,
+        packageName: cleanName,
+        output: combined,
+        needsElevation,
+      };
+    }
   }
 
-  const cmd = hasTlmgr ? 'tlmgr' : 'mpm';
-  const args = hasTlmgr ? ['install', cleanName] : [`--install=${cleanName}`];
-
-  try {
-    const { stdout, stderr } = await execTool(cmd, args, { timeout: 120000 });
+  // Fallback when neither tlmgr nor mpm is available (e.g. Arch Linux pacman-managed TeX Live)
+  const fontRes = await installFontFromGoogleFonts(trimmed, { force: true });
+  if (fontRes.installed) {
     return {
       success: true,
-      packageName: cleanName,
-      output: `${stdout}\n${stderr}`.trim(),
-    };
-  } catch (err: unknown) {
-    const e = err as { stdout?: string; stderr?: string; message?: string };
-    const combined = `${e.stdout || ''}\n${e.stderr || ''}\n${e.message || ''}`.trim();
-    const needsElevation = /permission denied|not writable|administrator|sudo|access is denied/i.test(
-      combined
-    );
-    return {
-      success: false,
-      packageName: cleanName,
-      output: combined,
-      needsElevation,
+      packageName: trimmed,
+      output: fontRes.message,
     };
   }
+
+  return {
+    success: false,
+    packageName: trimmed,
+    output:
+      fontRes.message ||
+      'На Arch Linux пакеты TeX Live устанавливаются через pacman (например: sudo pacman -S texlive-fontsextra texlive-latexextra), а пользовательские .ttf/.otf шрифты можно перетащить в папку fonts/ проекта.',
+  };
 }
 
 async function runSingleCompile(req: CompileRequest): Promise<{
@@ -332,10 +455,42 @@ async function runSingleCompile(req: CompileRequest): Promise<{
 
 async function compileLatexProjectInternal(req: CompileRequest): Promise<CompileResult> {
   const startedAt = Date.now();
-  let run = await runSingleCompile(req);
+  let activeEngine: TexEngine = req.engine;
+  let run = await runSingleCompile({ ...req, engine: activeEngine });
   let parsed = parseLatexLog(run.rawLog);
   const installedPackages: string[] = [];
 
+  // 1. Auto-switch from pdfLaTeX to LuaLaTeX/XeLaTeX when style uses fontspec / unicode-math / luacode
+  if (!run.success && activeEngine === 'pdflatex' && parsed.requiresUnicodeEngine) {
+    const [hasLua, hasXe] = await Promise.all([
+      findExecutable('lualatex'),
+      findExecutable('xelatex'),
+    ]);
+    const nextEngine: TexEngine | null = hasLua ? 'lualatex' : hasXe ? 'xelatex' : null;
+    if (nextEngine) {
+      activeEngine = nextEngine;
+      run = await runSingleCompile({ ...req, engine: activeEngine });
+      parsed = parseLatexLog(run.rawLog);
+    }
+  }
+
+  // 2. Automatically download missing OpenType/TrueType fonts from Google Fonts (zero sudo!)
+  if (!run.success && parsed.missingFonts.length > 0) {
+    let anyFontInstalled = false;
+    for (const fontName of parsed.missingFonts) {
+      const res = await installFontFromGoogleFonts(fontName);
+      if (res.installed) {
+        installedPackages.push(`шрифт ${fontName}`);
+        anyFontInstalled = true;
+      }
+    }
+    if (anyFontInstalled) {
+      run = await runSingleCompile({ ...req, engine: activeEngine });
+      parsed = parseLatexLog(run.rawLog);
+    }
+  }
+
+  // 3. Auto-install missing TeX .sty/.cls packages via tlmgr/mpm when enabled
   if (!run.success && req.autoInstallPackages && parsed.missingPackages.length > 0) {
     let anyInstalled = false;
     for (const pkg of parsed.missingPackages) {
@@ -346,7 +501,7 @@ async function compileLatexProjectInternal(req: CompileRequest): Promise<Compile
       }
     }
     if (anyInstalled) {
-      run = await runSingleCompile(req);
+      run = await runSingleCompile({ ...req, engine: activeEngine });
       parsed = parseLatexLog(run.rawLog);
     }
   }
@@ -361,7 +516,7 @@ async function compileLatexProjectInternal(req: CompileRequest): Promise<Compile
     installedPackages: installedPackages.length > 0 ? installedPackages : undefined,
     durationMs: Date.now() - startedAt,
     mainFile: req.mainFile,
-    engine: req.engine,
+    engine: activeEngine,
   };
 }
 
