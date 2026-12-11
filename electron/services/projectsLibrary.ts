@@ -106,7 +106,7 @@ export async function registerExternalProject(
   }
 
   const current = await readExternalIndex(userDataDir);
-  if (!current.includes(absRoot)) {
+  if (!current.some((p) => arePathsEqual(p, absRoot))) {
     current.unshift(absRoot);
     await writeExternalIndex(userDataDir, current);
   }

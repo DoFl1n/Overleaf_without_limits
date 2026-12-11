@@ -165,6 +165,7 @@ if [[ -d "$INSTALL_DIR/.git" ]]; then
     warn "Файлы в $INSTALL_DIR были частично удалены (осталась скрытая папка .git) — восстанавливаю из origin/main..."
     git -C "$INSTALL_DIR" reset --hard origin/main
   else
+    git -C "$INSTALL_DIR" checkout -- package-lock.json >/dev/null 2>&1 || true
     git -C "$INSTALL_DIR" pull --ff-only origin main || warn "Не удалось выполнить fast-forward pull; использую текущие локальные файлы."
   fi
   ok "Репозиторий обновлён."

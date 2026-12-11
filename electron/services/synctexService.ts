@@ -54,9 +54,11 @@ export async function runSyncTexInverse(
       }
     );
 
-    const inputMatch = stdout.match(/^Input:(.+)$/m);
-    const lineMatch = stdout.match(/^Line:(\d+)$/m);
-    const columnMatch = stdout.match(/^Column:(-?\d+)$/m);
+    // Normalize Windows CRLF so /m anchors ($ after digits) match reliably on Win10/11
+    const normalizedOut = stdout.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const inputMatch = normalizedOut.match(/^Input:(.+)$/m);
+    const lineMatch = normalizedOut.match(/^Line:(\d+)$/m);
+    const columnMatch = normalizedOut.match(/^Column:(-?\d+)$/m);
 
     if (!inputMatch || !lineMatch) {
       return { found: false };
@@ -87,11 +89,12 @@ export async function runSyncTexInverse(
 
 function parseForwardBoxes(stdout: string): SyncTexForwardBox[] {
   const boxes: SyncTexForwardBox[] = [];
-  const startIdx = stdout.indexOf('SyncTeX result begin');
-  const endIdx = stdout.indexOf('SyncTeX result end');
+  const normalizedOut = stdout.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const startIdx = normalizedOut.indexOf('SyncTeX result begin');
+  const endIdx = normalizedOut.indexOf('SyncTeX result end');
   if (startIdx === -1) return boxes;
 
-  const body = stdout.slice(startIdx, endIdx === -1 ? undefined : endIdx);
+  const body = normalizedOut.slice(startIdx, endIdx === -1 ? undefined : endIdx);
   const chunks = body.split(/(?=^Page:\d+)/m);
 
   for (const chunk of chunks) {

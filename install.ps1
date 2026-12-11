@@ -25,7 +25,13 @@ function Install-OverleafWithoutLimits {
   function Refresh-Path {
     $machine = [System.Environment]::GetEnvironmentVariable("Path", "Machine")
     $user    = [System.Environment]::GetEnvironmentVariable("Path", "User")
-    $env:Path = "$machine;$user"
+    $parts = @()
+    if ($machine) { $parts += $machine }
+    if ($user)    { $parts += $user }
+    foreach ($fallbackDir in @("C:\Program Files\nodejs", "C:\Program Files\Git\cmd")) {
+      if (Test-Path $fallbackDir) { $parts += $fallbackDir }
+    }
+    $env:Path = ($parts -join ";")
   }
 
   function Has-Command([string]$cmd) {
@@ -33,13 +39,17 @@ function Install-OverleafWithoutLimits {
   }
 
   function Invoke-Native([string]$exe, [string[]]$cmdArgs) {
-    # Native tools (git, npm.cmd, node) often write normal progress/warnings to stderr.
-    # Temporarily relax ErrorActionPreference so PS 5.1/7+ never aborts on benign stderr output.
+    # IMPORTANT in PowerShell: pipe native stdout to Out-Host so command output
+    # streams live to the console and NEVER pollutes this function's return value!
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-      & $exe @cmdArgs
-      return $LASTEXITCODE
+      $global:LASTEXITCODE = 0
+      & $exe @cmdArgs | Out-Host
+      if ($null -eq $LASTEXITCODE) {
+        return 0
+      }
+      return [int]$LASTEXITCODE
     } finally {
       $ErrorActionPreference = $prevEap
     }
@@ -49,6 +59,28 @@ function Install-OverleafWithoutLimits {
     $code = Invoke-Native $exe $cmdArgs
     if ($code -ne 0) {
       throw "Command failed ($code): $exe $($cmdArgs -join ' ')"
+    }
+  }
+
+  function Find-MiktexInitexmf {
+    $cmd = Get-Command "initexmf.exe" -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $candidates = @(
+      (Join-Path $env:LOCALAPPDATA "Programs\MiKTeX\miktex\bin\x64\initexmf.exe"),
+      (Join-Path $env:ProgramFiles "MiKTeX\miktex\bin\x64\initexmf.exe"),
+      (Join-Path $env:ProgramFiles "MiKTeX 2.9\miktex\bin\x64\initexmf.exe")
+    )
+    foreach ($p in $candidates) {
+      if ($p -and (Test-Path $p)) { return $p }
+    }
+    return $null
+  }
+
+  function Enable-MiktexAutoInstall {
+    $initexmf = Find-MiktexInitexmf
+    if ($initexmf) {
+      Write-Info "Configuring MiKTeX for silent automatic package installation..."
+      $null = Invoke-Native $initexmf @("--set-config-value", "[MPM]AutoInstall=1")
     }
   }
 
@@ -80,7 +112,7 @@ function Install-OverleafWithoutLimits {
 
   # 1. Ensure Git
   if (Has-Command "git") {
-    $gitVer = (& git --version)
+    $gitVer = (& git --version | Select-Object -First 1)
     Write-Ok "Git found: $gitVer"
   } else {
     if (-not (Has-Command "winget")) {
@@ -99,13 +131,13 @@ function Install-OverleafWithoutLimits {
   $nodeMajor = 0
   if (Has-Command "node") {
     try {
-      $nodeMajor = [int](& node -p "parseInt(process.versions.node.split('.')[0], 10)")
+      $nodeMajor = [int](& node -p "parseInt(process.versions.node.split('.')[0], 10)" | Select-Object -First 1)
     } catch {
       $nodeMajor = 0
     }
   }
   if ($nodeMajor -ge 18 -and (Has-Command "npm.cmd")) {
-    $nodeVer = (& node -v)
+    $nodeVer = (& node -v | Select-Object -First 1)
     Write-Ok "Node.js found: $nodeVer"
   } else {
     if (-not (Has-Command "winget")) {
@@ -117,7 +149,7 @@ function Install-OverleafWithoutLimits {
     if (-not (Has-Command "node") -or -not (Has-Command "npm.cmd")) {
       throw "Node.js installed. Please close and reopen PowerShell, then run the install command again."
     }
-    $nodeVer = (& node -v)
+    $nodeVer = (& node -v | Select-Object -First 1)
     Write-Ok "Node.js installed: $nodeVer"
   }
 
@@ -132,6 +164,8 @@ function Install-OverleafWithoutLimits {
       Write-Warn "Working tree files were partially deleted (hidden .git remained) - restoring from origin/main..."
       Invoke-Checked "git" @("-C", $InstallDir, "reset", "--hard", "origin/main")
     } else {
+      # npm 11+ can touch package-lock.json locally; restore it cleanly so fast-forward pull succeeds
+      $null = Invoke-Native "git" @("-C", $InstallDir, "checkout", "--", "package-lock.json")
       $pullCode = Invoke-Native "git" @("-C", $InstallDir, "pull", "--ff-only", "origin", "main")
       if ($pullCode -ne 0) {
         Write-Warn "Fast-forward pull skipped; keeping current local files."
@@ -171,21 +205,27 @@ function Install-OverleafWithoutLimits {
   # 5. Check / auto-install LaTeX (MiKTeX / TeX Live)
   if (Test-HasWindowsTex) {
     Write-Ok "LaTeX engine found."
+    Enable-MiktexAutoInstall
   } else {
     Write-Warn "LaTeX (MiKTeX / TeX Live) was not found."
     $shouldInstallTex = $false
     if ($WithTex) {
       $shouldInstallTex = $true
     } elseif (-not $NoTex) {
-      $ans = Read-Host "Install MiKTeX automatically via winget? [Y/n]"
-      if ([string]::IsNullOrWhiteSpace($ans) -or $ans -match "^[Yy]$") {
-        $shouldInstallTex = $true
+      try {
+        $ans = Read-Host "Install MiKTeX automatically via winget? [Y/n]"
+        if ([string]::IsNullOrWhiteSpace($ans) -or $ans -match "^[Yy]$") {
+          $shouldInstallTex = $true
+        }
+      } catch {
+        $shouldInstallTex = $false
       }
     }
     if ($shouldInstallTex -and (Has-Command "winget")) {
       Write-Info "Installing MiKTeX via winget..."
       $null = Invoke-Native "winget" @("install", "--id", "MiKTeX.MiKTeX", "-e", "--source", "winget", "--accept-package-agreements", "--accept-source-agreements")
       Refresh-Path
+      Enable-MiktexAutoInstall
       Write-Ok "MiKTeX installed."
     } else {
       Write-Warn "Skipped LaTeX install. Install MiKTeX (https://miktex.org) or TeX Live to compile PDFs."

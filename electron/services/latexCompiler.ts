@@ -211,34 +211,16 @@ async function runSingleCompile(req: CompileRequest): Promise<{
   const { buildDir, pdfPath, logPath } = getCompiledPaths(req.projectRoot, req.mainFile);
   await fs.mkdir(buildDir, { recursive: true });
 
-  const hasLatexmk = Boolean(await findExecutable('latexmk'));
+  // latexmk requires Perl (Windows MiKTeX often ships latexmk.exe stub without perl.exe)
+  const [latexmkBin, perlBin] = await Promise.all([
+    findExecutable('latexmk'),
+    findExecutable('perl'),
+  ]);
+  const hasLatexmk = Boolean(latexmkBin && perlBin);
   let combinedOutput = '';
   let exitOk = false;
 
-  if (hasLatexmk) {
-    const args = [
-      ...getLatexmkEngineFlags(req.engine),
-      '-interaction=nonstopmode',
-      '-file-line-error',
-      '-synctex=1',
-      `-outdir=${BUILD_DIR_NAME}`,
-      req.mainFile,
-    ];
-    try {
-      const { stdout, stderr } = await execTool('latexmk', args, {
-        cwd: req.projectRoot,
-        timeout: 120000,
-        maxBuffer: 20 * 1024 * 1024,
-      });
-      combinedOutput = `${stdout}\n${stderr}`;
-      exitOk = true;
-    } catch (err: unknown) {
-      const e = err as { stdout?: string; stderr?: string; message?: string };
-      combinedOutput = `${e.stdout || ''}\n${e.stderr || ''}\n${e.message || ''}`;
-      exitOk = false;
-    }
-  } else {
-    // Fallback for minimal Windows MiKTeX / Linux installations without latexmk/Perl
+  const runDirectEngine = async (): Promise<{ ok: boolean; out: string }> => {
     const directArgs = [
       '-interaction=nonstopmode',
       '-file-line-error',
@@ -261,15 +243,52 @@ async function runSingleCompile(req: CompileRequest): Promise<{
     };
 
     const pass1 = await runPass();
-    combinedOutput = pass1.out;
-    exitOk = pass1.ok;
+    let out = pass1.out;
+    let ok = pass1.ok;
 
     // Run a second pass if TOC/labels/cross-references need stabilization
-    if (exitOk && /Rerun to get|Label\(s\) may have changed|Table of contents/i.test(pass1.out)) {
+    if (ok && /Rerun to get|Label\(s\) may have changed|Table of contents/i.test(pass1.out)) {
       const pass2 = await runPass();
-      combinedOutput += `\n--- PASS 2 ---\n${pass2.out}`;
-      exitOk = pass2.ok;
+      out += `\n--- PASS 2 ---\n${pass2.out}`;
+      ok = pass2.ok;
     }
+    return { ok, out };
+  };
+
+  if (hasLatexmk) {
+    const args = [
+      ...getLatexmkEngineFlags(req.engine),
+      '-interaction=nonstopmode',
+      '-file-line-error',
+      '-synctex=1',
+      `-outdir=${BUILD_DIR_NAME}`,
+      req.mainFile,
+    ];
+    try {
+      const { stdout, stderr } = await execTool('latexmk', args, {
+        cwd: req.projectRoot,
+        timeout: 120000,
+        maxBuffer: 20 * 1024 * 1024,
+      });
+      combinedOutput = `${stdout}\n${stderr}`;
+      exitOk = true;
+    } catch (err: unknown) {
+      const e = err as { stdout?: string; stderr?: string; message?: string };
+      combinedOutput = `${e.stdout || ''}\n${e.stderr || ''}\n${e.message || ''}`;
+      exitOk = false;
+
+      // Fallback to direct TeX engine if latexmk failed due to missing Perl / script engine
+      if (/script engine could not be found|perl.*not found|cannot execute.*perl/i.test(combinedOutput)) {
+        const direct = await runDirectEngine();
+        combinedOutput = `${combinedOutput}\n--- Fallback to ${req.engine} ---\n${direct.out}`;
+        exitOk = direct.ok;
+      }
+    }
+  } else {
+    // Minimal Windows MiKTeX / Linux installations without latexmk or Perl
+    const direct = await runDirectEngine();
+    combinedOutput = direct.out;
+    exitOk = direct.ok;
   }
 
   let fileLog = '';

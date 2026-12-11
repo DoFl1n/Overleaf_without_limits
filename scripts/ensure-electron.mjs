@@ -151,7 +151,7 @@ function verifyChecksumIfAvailable(zipPath) {
 }
 
 function extractZipNative(zipPath) {
-  fs.rmSync(distDir, { recursive: true, force: true });
+  fs.rmSync(distDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   fs.mkdirSync(distDir, { recursive: true });
 
   if (process.platform === 'darwin') {
@@ -271,7 +271,13 @@ async function downloadZipWithNativeFetch() {
     if (!verifyChecksumIfAvailable(partZip)) {
       throw new Error(`SHA-256 verification failed for downloaded ${zipName}`);
     }
-    fs.renameSync(partZip, targetZip);
+    fs.rmSync(targetZip, { force: true, maxRetries: 5, retryDelay: 200 });
+    try {
+      fs.renameSync(partZip, targetZip);
+    } catch {
+      fs.copyFileSync(partZip, targetZip);
+      fs.rmSync(partZip, { force: true });
+    }
     return targetZip;
   } catch (err) {
     fs.rmSync(partZip, { force: true });

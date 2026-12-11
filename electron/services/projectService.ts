@@ -229,10 +229,10 @@ export async function saveImageToProject(
 
 export const STARTER_TEX_CONTENT = `\\documentclass[12pt,a4paper]{article}
 
+\\usepackage{paratype}
 \\usepackage[utf8]{inputenc}
 \\usepackage[T2A]{fontenc}
-\\usepackage[russian,english]{babel}
-\\usepackage{paratype}
+\\usepackage[english,russian]{babel}
 \\usepackage{amsmath,amssymb}
 \\usepackage{graphicx}
 \\usepackage{float}
