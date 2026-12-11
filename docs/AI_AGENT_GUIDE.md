@@ -31,11 +31,12 @@
   "mcpServers": {
     "overleaf-without-limits": {
       "command": "node",
-      "args": ["/Users/david/Overleaf_without_limits/mcp/server.mjs"]
+      "args": ["/path/to/Overleaf-Without-Limits/mcp/server.mjs"]
     }
   }
 }
 ```
+*(Точный путь на вашем устройстве приложение подставляет автоматически в окне кнопки **AI** на верхней панели.)*
 
 > Сервер не требует внешних npm-зависимостей (работает на стандартном Node.js 18+) и сам подхватывает актуальный порт и токен из `~/.overleaf-without-limits/api.json`.
 

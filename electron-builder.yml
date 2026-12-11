@@ -1,10 +1,13 @@
 appId: com.overleafwithoutlimits.app
 productName: Overleaf Without Limits
+copyright: Copyright © 2026 Overleaf Without Limits
 directories:
   output: release
 files:
   - dist/**/*
   - dist-electron/**/*
+  - assets/AppIcon.png
+  - assets/AppIcon.icns
   - package.json
 extraResources:
   - from: mcp
@@ -13,6 +16,8 @@ extraResources:
       - "**/*"
 mac:
   category: public.app-category.productivity
+  icon: assets/AppIcon.icns
+  identity: null
   target:
     - target: dmg
       arch:
@@ -23,25 +28,26 @@ mac:
         - arm64
         - x64
 win:
+  icon: assets/AppIcon.png
   target:
     - target: nsis
       arch:
         - x64
-        - arm64
     - target: portable
       arch:
         - x64
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
 linux:
   category: Office
+  icon: assets/AppIcon.png
   target:
     - target: AppImage
       arch:
         - x64
-        - arm64
     - target: deb
       arch:
         - x64
-        - arm64

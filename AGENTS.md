@@ -16,11 +16,12 @@
   "mcpServers": {
     "overleaf-without-limits": {
       "command": "node",
-      "args": ["/Users/david/Overleaf_without_limits/mcp/server.mjs"]
+      "args": ["/path/to/Overleaf-Without-Limits/mcp/server.mjs"]
     }
   }
 }
 ```
+*(Готовый JSON с точным путём на вашем компьютере можно скопировать в один клик через кнопку **AI** на верхней панели приложения.)*
 
 ### Способ 2 — Прямой Local HTTP + JSON API
 Подходит для Python-скриптов, локальных агентов (Ollama, OpenWebUI, LangChain, AutoGen) и CLI:

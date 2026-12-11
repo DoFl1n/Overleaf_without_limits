@@ -1,6 +1,12 @@
 node_modules/
 dist/
 dist-electron/
+release/
 .owl-build/
 .DS_Store
 *.log
+*.dmg
+*.AppImage
+*.deb
+*.exe
+*.blockmap
