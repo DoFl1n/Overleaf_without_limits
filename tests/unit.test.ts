@@ -129,6 +129,21 @@ test('install.ps1 stays pure 7-bit ASCII without BOM, uses Out-Host pipe, and ba
   assert.ok(src.includes('npm.cmd'), 'install.ps1 must call npm.cmd instead of npm.ps1');
 });
 
+test('PdfViewer uses legacy pdfjs-dist build compatible with Electron 35 / Chromium 134', () => {
+  const viewerSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'src', 'components', 'PdfViewer.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    viewerSrc.includes("pdfjs-dist/legacy/build/pdf.mjs"),
+    'PdfViewer must import pdfjs-dist/legacy/build/pdf.mjs (Chromium 134 lacks Uint8Array.prototype.toHex)'
+  );
+  assert.ok(
+    viewerSrc.includes("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url"),
+    'PdfViewer must import the matching legacy PDF.js worker'
+  );
+});
+
 test('PAL architectural boundary: zero process.platform outside electron/platform/', () => {
   const scanDirs = [
     path.join(ROOT_DIR, 'electron', 'services'),
