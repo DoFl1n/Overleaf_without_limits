@@ -1,0 +1,110 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+  }
+}
+
+.titlebar-drag {
+  -webkit-app-region: drag;
+}
+
+.titlebar-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Subtle dark scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.38);
+}
+
+/* CodeMirror full height & custom SyncTeX flash */
+.cm-editor {
+  height: 100%;
+  font-size: 13.5px;
+  font-family: "JetBrains Mono", "SF Mono", Menlo, Monaco, Consolas, monospace;
+}
+
+.cm-scroller {
+  overflow: auto;
+}
+
+@keyframes synctex-line-flash {
+  0% {
+    background-color: rgba(16, 185, 129, 0.42);
+  }
+  60% {
+    background-color: rgba(16, 185, 129, 0.22);
+  }
+  100% {
+    background-color: rgba(16, 185, 129, 0);
+  }
+}
+
+.cm-synctex-highlight {
+  animation: synctex-line-flash 1.8s ease-out forwards;
+  border-left: 2px solid #10b981;
+}
+
+@keyframes pdf-synctex-pulse {
+  0% {
+    opacity: 0.95;
+    transform: scale(1.015);
+  }
+  70% {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+
+.pdf-synctex-box {
+  animation: pdf-synctex-pulse 2.2s ease-out forwards;
+}
+
+/* PDF.js selectable text layer */
+.pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pdf-text-layer span {
+  position: absolute;
+  white-space: pre;
+  color: transparent;
+  transform-origin: 0% 0%;
+  cursor: text;
+}
+
+.pdf-text-layer span::selection {
+  background: rgba(16, 185, 129, 0.32);
+}

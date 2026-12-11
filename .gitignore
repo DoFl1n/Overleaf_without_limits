@@ -1,0 +1,6 @@
+node_modules/
+dist/
+dist-electron/
+.owl-build/
+.DS_Store
+*.log

@@ -1,0 +1,338 @@
+import { execFile, type ExecFileOptions } from 'node:child_process';
+import fs from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import type { BrowserWindowConstructorOptions, Clipboard } from 'electron';
+import type { PlatformInfo, PlatformOS } from '../../src/types/api';
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * Single Platform Abstraction Layer (PAL).
+ *
+ * ALL OS-specific details (paths, PATH delimiters, TeX discovery, clipboard file
+ * formats, window chrome, case sensitivity, subprocess hiding on Windows) live here.
+ * Core editor/LaTeX/SyncTeX/Graph/Project services stay 100% OS-agnostic.
+ */
+
+export function detectPlatformInfo(nodePlatform: NodeJS.Platform = process.platform): PlatformInfo {
+  if (nodePlatform === 'darwin') {
+    return {
+      os: 'macos',
+      isMac: true,
+      isWindows: false,
+      isLinux: false,
+      modKey: '⌘',
+      fileManagerName: 'Finder',
+      hasInsetTitlebar: true,
+    };
+  }
+  if (nodePlatform === 'win32') {
+    return {
+      os: 'windows',
+      isMac: false,
+      isWindows: true,
+      isLinux: false,
+      modKey: 'Ctrl+',
+      fileManagerName: 'Проводник',
+      hasInsetTitlebar: false,
+    };
+  }
+  return {
+    os: 'linux',
+    isMac: false,
+    isWindows: false,
+    isLinux: true,
+    modKey: 'Ctrl+',
+    fileManagerName: 'Файловый менеджер',
+    hasInsetTitlebar: false,
+  };
+}
+
+export const currentPlatform: PlatformInfo = detectPlatformInfo();
+
+export function getExtraTexPaths(platformOs: PlatformOS = currentPlatform.os): string[] {
+  const home = os.homedir();
+
+  if (platformOs === 'macos') {
+    return [
+      '/Library/TeX/texbin',
+      '/usr/local/texlive/2026/bin/universal-darwin',
+      '/usr/local/texlive/2025/bin/universal-darwin',
+      '/usr/local/texlive/2024/bin/universal-darwin',
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+      '/usr/bin',
+      '/bin',
+    ];
+  }
+
+  if (platformOs === 'windows') {
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+    return [
+      'C:\\texlive\\2026\\bin\\windows',
+      'C:\\texlive\\2025\\bin\\windows',
+      'C:\\texlive\\2024\\bin\\windows',
+      'C:\\texlive\\2026\\bin\\win32',
+      'C:\\texlive\\2025\\bin\\win32',
+      path.join(localAppData, 'Programs', 'MiKTeX', 'miktex', 'bin', 'x64'),
+      path.join(programFiles, 'MiKTeX', 'miktex', 'bin', 'x64'),
+      path.join(programFiles, 'MiKTeX 2.9', 'miktex', 'bin', 'x64'),
+      path.join(home, 'AppData', 'Roaming', 'TinyTeX', 'bin', 'windows'),
+      'C:\\Strawberry\\perl\\bin',
+    ];
+  }
+
+  // Linux
+  return [
+    '/usr/local/texlive/2026/bin/x86_64-linux',
+    '/usr/local/texlive/2026/bin/aarch64-linux',
+    '/usr/local/texlive/2025/bin/x86_64-linux',
+    '/usr/local/texlive/2025/bin/aarch64-linux',
+    '/usr/local/texlive/2024/bin/x86_64-linux',
+    path.join(home, '.TinyTeX', 'bin', 'x86_64-linux'),
+    path.join(home, '.TinyTeX', 'bin', 'aarch64-linux'),
+    '/usr/local/bin',
+    '/usr/bin',
+    '/bin',
+  ];
+}
+
+function getPathEnvKey(env: NodeJS.ProcessEnv): string {
+  if (currentPlatform.isWindows) {
+    const existing = Object.keys(env).find((k) => k.toLowerCase() === 'path');
+    return existing || 'Path';
+  }
+  return 'PATH';
+}
+
+export function getEnhancedEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  const key = getPathEnvKey(env);
+  const currentVal = env[key] || '';
+  const parts = currentVal.split(path.delimiter).filter(Boolean);
+  const normalizedExisting = new Set(
+    parts.map((p) => (currentPlatform.isWindows ? p.toLowerCase() : p))
+  );
+
+  for (const extra of getExtraTexPaths()) {
+    const cmp = currentPlatform.isWindows ? extra.toLowerCase() : extra;
+    if (!normalizedExisting.has(cmp)) {
+      parts.unshift(extra);
+      normalizedExisting.add(cmp);
+    }
+  }
+
+  env[key] = parts.join(path.delimiter);
+  return env;
+}
+
+const EXECUTABLE_CACHE_TTL_MS = 60_000;
+const executableCache = new Map<string, { value: string | null; expiresAt: number }>();
+
+/**
+ * Cross-platform executable lookup without spawning external `which`/`where`.
+ * Results are cached in memory for 60s to avoid repeated PATH stat storms on SyncTeX/compile.
+ */
+export async function findExecutable(cmd: string): Promise<string | null> {
+  const now = Date.now();
+  const cached = executableCache.get(cmd);
+  if (cached && cached.expiresAt > now) {
+    return cached.value;
+  }
+
+  const env = getEnhancedEnv();
+  const pathVal = env[getPathEnvKey(env)] || '';
+  const dirs = pathVal.split(path.delimiter).filter(Boolean);
+
+  const exts = currentPlatform.isWindows
+    ? (process.env.PATHEXT || '.EXE;.CMD;.BAT;.COM')
+        .split(';')
+        .map((e) => e.toLowerCase())
+    : [''];
+
+  const hasExt = currentPlatform.isWindows && path.extname(cmd) !== '';
+  const candidates = hasExt ? [cmd] : exts.map((ext) => `${cmd}${ext}`);
+
+  for (const dir of dirs) {
+    for (const fileName of candidates) {
+      const full = path.join(dir, fileName);
+      try {
+        await fs.access(full, currentPlatform.isWindows ? fsConstants.F_OK : fsConstants.X_OK);
+        const st = await fs.stat(full);
+        if (st.isFile()) {
+          executableCache.set(cmd, { value: full, expiresAt: now + EXECUTABLE_CACHE_TTL_MS });
+          return full;
+        }
+      } catch {
+        // continue
+      }
+    }
+  }
+  executableCache.set(cmd, { value: null, expiresAt: now + EXECUTABLE_CACHE_TTL_MS });
+  return null;
+}
+
+/**
+ * Runs a CLI tool cleanly across macOS, Windows (hiding console windows and
+ * supporting .bat/.cmd wrappers like tlmgr.bat), and Linux.
+ */
+export async function execTool(
+  cmd: string,
+  args: string[],
+  options: Omit<ExecFileOptions, 'encoding'> = {}
+): Promise<{ stdout: string; stderr: string }> {
+  const env = options.env ?? getEnhancedEnv();
+  const resolved = (await findExecutable(cmd)) || cmd;
+  const isWinScript =
+    currentPlatform.isWindows && /\.(bat|cmd)$/i.test(resolved);
+
+  const execOpts: ExecFileOptions = {
+    ...options,
+    env,
+    windowsHide: true,
+    shell: isWinScript,
+  };
+
+  const result = await execFileAsync(resolved, args, execOpts);
+  return {
+    stdout: String(result.stdout ?? ''),
+    stderr: String(result.stderr ?? ''),
+  };
+}
+
+/**
+ * Window chrome options tailored per OS.
+ */
+export function getWindowChromeOptions(): Partial<BrowserWindowConstructorOptions> {
+  if (currentPlatform.isMac) {
+    return {
+      titleBarStyle: 'hiddenInset',
+      trafficLightPosition: { x: 14, y: 14 },
+    };
+  }
+  // Windows & Linux use clean native window chrome
+  return {
+    autoHideMenuBar: true,
+  };
+}
+
+export function shouldQuitOnAllWindowsClosed(): boolean {
+  return !currentPlatform.isMac;
+}
+
+/**
+ * Case-aware path equality & containment check (handles Windows drive case-insensitivity).
+ */
+export function normalizeForCompare(p: string): string {
+  const resolved = path.resolve(p);
+  return currentPlatform.isWindows ? resolved.toLowerCase() : resolved;
+}
+
+export function arePathsEqual(a: string, b: string): boolean {
+  return normalizeForCompare(a) === normalizeForCompare(b);
+}
+
+export function isPathInside(parentDir: string, candidatePath: string): boolean {
+  const parent = normalizeForCompare(parentDir);
+  const child = normalizeForCompare(candidatePath);
+  if (child === parent) return true;
+  const sep = parent.endsWith(path.sep) ? '' : path.sep;
+  return child.startsWith(parent + sep);
+}
+
+/**
+ * Writes a private config file with strict 0600 permissions on POSIX (macOS/Linux)
+ * and standard user-owned ACLs on Windows.
+ */
+export async function writePrivateFile(filePath: string, content: string): Promise<void> {
+  const dir = path.dirname(filePath);
+  if (currentPlatform.isWindows) {
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(filePath, content, 'utf8');
+  } else {
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+    await fs.writeFile(filePath, content, { encoding: 'utf8', mode: 0o600 });
+    await fs.chmod(filePath, 0o600).catch(() => {});
+  }
+}
+
+/**
+ * Cross-platform extraction of file paths copied in the OS file manager
+ * (Finder on macOS, Explorer on Windows, Nautilus/Dolphin/Thunar on Linux).
+ */
+export function readClipboardFilePaths(clipboard: Clipboard): string[] {
+  const paths: string[] = [];
+
+  if (currentPlatform.isMac) {
+    try {
+      const plistBuf = clipboard.readBuffer('NSFilenamesPboardType');
+      if (plistBuf && plistBuf.length > 0) {
+        const plistStr = plistBuf.toString('utf8');
+        for (const m of plistStr.matchAll(/<string>([^<]+)<\/string>/g)) {
+          const decoded = m[1]
+            .replace(/&amp;/g, '&')
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&quot;/g, '"')
+            .replace(/&apos;/g, "'");
+          if (decoded.startsWith('/')) paths.push(decoded);
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    if (paths.length === 0) {
+      try {
+        const rawUrl = clipboard.read('public.file-url').trim();
+        if (rawUrl.startsWith('file://')) {
+          paths.push(fileURLToPath(rawUrl));
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return paths;
+  }
+
+  if (currentPlatform.isWindows) {
+    try {
+      const rawBuf = clipboard.readBuffer('FileNameW');
+      if (rawBuf && rawBuf.length > 0) {
+        const decoded = rawBuf.toString('utf16le').replace(/\0+$/, '').trim();
+        if (decoded) paths.push(decoded);
+      }
+    } catch {
+      // ignore
+    }
+    return paths;
+  }
+
+  // Linux: text/uri-list or x-special/gnome-copied-files
+  for (const format of ['text/uri-list', 'x-special/gnome-copied-files']) {
+    try {
+      const raw = clipboard.read(format);
+      if (!raw) continue;
+      for (const line of raw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('file://')) {
+          try {
+            paths.push(fileURLToPath(trimmed));
+          } catch {
+            // ignore malformed URI
+          }
+        }
+      }
+      if (paths.length > 0) break;
+    } catch {
+      // ignore
+    }
+  }
+
+  return paths;
+}
