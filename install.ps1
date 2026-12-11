@@ -32,11 +32,44 @@ function Install-OverleafWithoutLimits {
     return [bool](Get-Command $cmd -ErrorAction SilentlyContinue)
   }
 
-  function Invoke-Checked([string]$exe, [string[]]$cmdArgs) {
-    & $exe @cmdArgs
-    if ($LASTEXITCODE -ne 0) {
-      throw "Command failed ($LASTEXITCODE): $exe $($cmdArgs -join ' ')"
+  function Invoke-Native([string]$exe, [string[]]$cmdArgs) {
+    # Native tools (git, npm.cmd, node) often write normal progress/warnings to stderr.
+    # Temporarily relax ErrorActionPreference so PS 5.1/7+ never aborts on benign stderr output.
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+      & $exe @cmdArgs
+      return $LASTEXITCODE
+    } finally {
+      $ErrorActionPreference = $prevEap
     }
+  }
+
+  function Invoke-Checked([string]$exe, [string[]]$cmdArgs) {
+    $code = Invoke-Native $exe $cmdArgs
+    if ($code -ne 0) {
+      throw "Command failed ($code): $exe $($cmdArgs -join ' ')"
+    }
+  }
+
+  function Test-HasWindowsTex {
+    if ((Has-Command "pdflatex") -or (Has-Command "lualatex") -or (Has-Command "xelatex")) {
+      return $true
+    }
+    $extraDirs = @(
+      (Join-Path $env:LOCALAPPDATA "Programs\MiKTeX\miktex\bin\x64"),
+      (Join-Path $env:ProgramFiles "MiKTeX\miktex\bin\x64"),
+      (Join-Path $env:ProgramFiles "MiKTeX 2.9\miktex\bin\x64"),
+      "C:\texlive\2026\bin\windows",
+      "C:\texlive\2025\bin\windows",
+      "C:\texlive\2024\bin\windows"
+    )
+    foreach ($dir in $extraDirs) {
+      if ($dir -and (Test-Path (Join-Path $dir "pdflatex.exe"))) {
+        return $true
+      }
+    }
+    return $false
   }
 
   Write-Host ""
@@ -54,7 +87,7 @@ function Install-OverleafWithoutLimits {
       throw "Git not found and winget is unavailable. Install Git from https://git-scm.com/download/win"
     }
     Write-Info "Installing Git via winget..."
-    & winget install --id Git.Git -e --source winget --accept-package-agreements --accept-source-agreements
+    $null = Invoke-Native "winget" @("install", "--id", "Git.Git", "-e", "--source", "winget", "--accept-package-agreements", "--accept-source-agreements")
     Refresh-Path
     if (-not (Has-Command "git")) {
       throw "Git installed. Please close and reopen PowerShell, then run the install command again."
@@ -79,7 +112,7 @@ function Install-OverleafWithoutLimits {
       throw "Node.js 18+ not found and winget is unavailable. Install Node.js LTS from https://nodejs.org"
     }
     Write-Info "Installing Node.js LTS via winget..."
-    & winget install --id OpenJS.NodeJS.LTS -e --source winget --accept-package-agreements --accept-source-agreements
+    $null = Invoke-Native "winget" @("install", "--id", "OpenJS.NodeJS.LTS", "-e", "--source", "winget", "--accept-package-agreements", "--accept-source-agreements")
     Refresh-Path
     if (-not (Has-Command "node") -or -not (Has-Command "npm.cmd")) {
       throw "Node.js installed. Please close and reopen PowerShell, then run the install command again."
@@ -99,8 +132,8 @@ function Install-OverleafWithoutLimits {
       Write-Warn "Working tree files were partially deleted (hidden .git remained) - restoring from origin/main..."
       Invoke-Checked "git" @("-C", $InstallDir, "reset", "--hard", "origin/main")
     } else {
-      & git -C $InstallDir pull --ff-only origin main
-      if ($LASTEXITCODE -ne 0) {
+      $pullCode = Invoke-Native "git" @("-C", $InstallDir, "pull", "--ff-only", "origin", "main")
+      if ($pullCode -ne 0) {
         Write-Warn "Fast-forward pull skipped; keeping current local files."
       }
     }
@@ -136,11 +169,10 @@ function Install-OverleafWithoutLimits {
   }
 
   # 5. Check / auto-install LaTeX (MiKTeX / TeX Live)
-  $hasTex = (Has-Command "pdflatex") -or (Has-Command "lualatex") -or (Has-Command "xelatex")
-  if ($hasTex) {
+  if (Test-HasWindowsTex) {
     Write-Ok "LaTeX engine found."
   } else {
-    Write-Warn "LaTeX (MiKTeX / TeX Live) was not found in PATH."
+    Write-Warn "LaTeX (MiKTeX / TeX Live) was not found."
     $shouldInstallTex = $false
     if ($WithTex) {
       $shouldInstallTex = $true
@@ -152,7 +184,7 @@ function Install-OverleafWithoutLimits {
     }
     if ($shouldInstallTex -and (Has-Command "winget")) {
       Write-Info "Installing MiKTeX via winget..."
-      & winget install --id MiKTeX.MiKTeX -e --source winget --accept-package-agreements --accept-source-agreements
+      $null = Invoke-Native "winget" @("install", "--id", "MiKTeX.MiKTeX", "-e", "--source", "winget", "--accept-package-agreements", "--accept-source-agreements")
       Refresh-Path
       Write-Ok "MiKTeX installed."
     } else {
@@ -160,38 +192,51 @@ function Install-OverleafWithoutLimits {
     }
   }
 
-  # 6. Create Desktop and Start Menu shortcuts
+  # 6. Create Desktop and Start Menu shortcuts + launcher .cmd
+  $electronExe = Join-Path $InstallDir "node_modules\electron\dist\electron.exe"
+  $iconIco = Join-Path $InstallDir "assets\AppIcon.ico"
+  $cmdShim = Join-Path $InstallDir "overleaf-without-limits.cmd"
+  $shimContent = "@echo off`r`ncd /d `"%~dp0`"`r`nstart `"`" `"%~dp0node_modules\electron\dist\electron.exe`" `"%~dp0`"`r`n"
+  Set-Content -Path $cmdShim -Value $shimContent -Encoding Ascii
+
   if (-not $NoShortcut) {
-    $electronExe = Join-Path $InstallDir "node_modules\electron\dist\electron.exe"
-    $iconIco = Join-Path $InstallDir "assets\AppIcon.ico"
     if (Test-Path $electronExe) {
       $wsh = New-Object -ComObject WScript.Shell
-      $desktopLnk = Join-Path ([Environment]::GetFolderPath("Desktop")) "Overleaf Without Limits.lnk"
-      $startMenuDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
-      $startLnk = Join-Path $startMenuDir "Overleaf Without Limits.lnk"
+      $desktopDir = [Environment]::GetFolderPath("Desktop")
+      $startMenuDir = Join-Path ([Environment]::GetFolderPath("StartMenu")) "Programs"
+      if (-not (Test-Path $startMenuDir)) {
+        New-Item -ItemType Directory -Force -Path $startMenuDir | Out-Null
+      }
 
-      foreach ($lnkPath in @($desktopLnk, $startLnk)) {
+      $targets = @()
+      if ($desktopDir -and (Test-Path $desktopDir)) {
+        $targets += (Join-Path $desktopDir "Overleaf Without Limits.lnk")
+      }
+      $targets += (Join-Path $startMenuDir "Overleaf Without Limits.lnk")
+
+      foreach ($lnkPath in $targets) {
         $sc = $wsh.CreateShortcut($lnkPath)
         $sc.TargetPath = $electronExe
         $sc.Arguments = "`"$InstallDir`""
         $sc.WorkingDirectory = $InstallDir
         $sc.Description = "Overleaf Without Limits - Local LaTeX Editor"
         if (Test-Path $iconIco) {
-          $sc.IconLocation = $iconIco
+          $sc.IconLocation = "$iconIco,0"
         }
         $sc.Save()
       }
       Write-Ok "Created Desktop and Start Menu shortcuts."
+    } else {
+      Write-Warn "Skipped shortcuts because electron.exe was not found at $electronExe."
     }
   }
 
   Write-Host ""
   Write-Host "Done! Overleaf Without Limits is ready." -ForegroundColor Green
-  Write-Host "Launch from Desktop shortcut or run: cd `"$InstallDir`"; npm.cmd start"
+  Write-Host "Launch from Start Menu / Desktop shortcut or run: cd `"$InstallDir`"; npm.cmd start"
   Write-Host ""
 
   if ($AutoLaunch) {
-    $electronExe = Join-Path $InstallDir "node_modules\electron\dist\electron.exe"
     if (Test-Path $electronExe) {
       Start-Process -FilePath $electronExe -ArgumentList "`"$InstallDir`"" -WorkingDirectory $InstallDir
     }

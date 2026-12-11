@@ -270,53 +270,125 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# 7. Create Desktop / Dock / CLI launcher shortcuts
+# 7. Create Desktop / Dock / Application menu / CLI launcher shortcuts
 # ------------------------------------------------------------------------------
 mkdir -p "$HOME/.local/bin"
-cat > "$HOME/.local/bin/overleaf-without-limits" <<EOF
+NODE_BIN_DIR="$(dirname "$(command -v node)")"
+LAUNCHER_BIN="$HOME/.local/bin/overleaf-without-limits"
+
+cat > "$LAUNCHER_BIN" <<EOF
 #!/usr/bin/env bash
-export PATH="/Library/TeX/texbin:/opt/homebrew/bin:/usr/local/bin:\$PATH"
-cd "$INSTALL_DIR" || exit 1
-exec "$INSTALL_DIR/node_modules/.bin/electron" "$INSTALL_DIR" "\$@"
+export PATH="$NODE_BIN_DIR:/Library/TeX/texbin:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:\$PATH"
+PROJECT_DIR="$INSTALL_DIR"
+cd "\$PROJECT_DIR" || exit 1
+
+if [[ "\$(uname -s)" == "Darwin" ]]; then
+  ELECTRON_BIN="\$PROJECT_DIR/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"
+else
+  ELECTRON_BIN="\$PROJECT_DIR/node_modules/electron/dist/electron"
+fi
+
+if [[ ! -x "\$ELECTRON_BIN" ]]; then
+  node "\$PROJECT_DIR/scripts/ensure-electron.mjs" >/dev/null 2>&1 || true
+fi
+
+if [[ ! -f "\$PROJECT_DIR/dist/index.html" ]] || [[ ! -f "\$PROJECT_DIR/dist-electron/main.cjs" ]]; then
+  npm run build >/dev/null 2>&1 || true
+fi
+
+if [[ -x "\$ELECTRON_BIN" ]]; then
+  exec "\$ELECTRON_BIN" "\$PROJECT_DIR" "\$@"
+fi
+exec "\$PROJECT_DIR/node_modules/.bin/electron" "\$PROJECT_DIR" "\$@"
 EOF
-chmod +x "$HOME/.local/bin/overleaf-without-limits"
-ok "Создана CLI-команда: $HOME/.local/bin/overleaf-without-limits"
+chmod +x "$LAUNCHER_BIN"
+ok "Создана CLI-команда: $LAUNCHER_BIN"
 
 if [[ "$CREATE_SHORTCUT" == "yes" ]]; then
   if [[ "$PLATFORM" == "macos" ]]; then
-    info "Создаю ярлык на рабочем столе и добавляю в Dock..."
+    info "Создаю ярлык в ~/Applications, на Рабочем столе и в Dock..."
     node "$INSTALL_DIR/scripts/install-mac-shortcut.mjs" || warn "Не удалось создать ярлык Dock; запускайте через npm start."
   else
     info "Создаю ярлык в меню приложений Linux..."
-    mkdir -p "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/512x512/apps"
-    cp "$INSTALL_DIR/assets/AppIcon.png" "$HOME/.local/share/icons/hicolor/512x512/apps/overleaf-without-limits.png"
-    cat > "$HOME/.local/share/applications/overleaf-without-limits.desktop" <<EOF
+    DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+    APPS_DIR="$DATA_HOME/applications"
+    ICON_DIR="$DATA_HOME/icons/hicolor/512x512/apps"
+    PIXMAPS_DIR="$DATA_HOME/pixmaps"
+    mkdir -p "$APPS_DIR" "$ICON_DIR" "$PIXMAPS_DIR"
+
+    ICON_TARGET="$ICON_DIR/overleaf-without-limits.png"
+    cp "$INSTALL_DIR/assets/AppIcon.png" "$ICON_TARGET"
+    cp "$INSTALL_DIR/assets/AppIcon.png" "$PIXMAPS_DIR/overleaf-without-limits.png"
+
+    if [[ "$LAUNCHER_BIN" == *" "* ]]; then
+      EXEC_LINE="\"$LAUNCHER_BIN\" %F"
+    else
+      EXEC_LINE="$LAUNCHER_BIN %F"
+    fi
+
+    DESKTOP_FILE="$APPS_DIR/overleaf-without-limits.desktop"
+    cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
+Version=1.0
 Type=Application
 Name=Overleaf Without Limits
+GenericName=LaTeX Editor
 Comment=Local LaTeX Editor with Live PDF Preview and SyncTeX
-Exec=$HOME/.local/bin/overleaf-without-limits
-Icon=overleaf-without-limits
+Exec=$EXEC_LINE
+TryExec=$LAUNCHER_BIN
+Icon=$ICON_TARGET
 Terminal=false
-Categories=Office;Education;Development;
+Categories=Office;Education;Development;TextEditor;
+Keywords=latex;tex;overleaf;pdf;editor;math;
+MimeType=text/x-tex;application/x-tex;
+StartupNotify=true
+StartupWMClass=overleaf-without-limits
 EOF
-    chmod +x "$HOME/.local/share/applications/overleaf-without-limits.desktop"
-    ok "Ярлык добавлен в меню приложений."
+    chmod 644 "$DESKTOP_FILE"
+
+    # If custom XDG_DATA_HOME is set, also mirror to ~/.local/share/applications for launchers that hardcode it
+    if [[ "$APPS_DIR" != "$HOME/.local/share/applications" ]]; then
+      mkdir -p "$HOME/.local/share/applications"
+      cp "$DESKTOP_FILE" "$HOME/.local/share/applications/overleaf-without-limits.desktop"
+      chmod 644 "$HOME/.local/share/applications/overleaf-without-limits.desktop"
+    fi
+
+    # Refresh desktop entry and icon caches (GNOME, KDE, XFCE, rofi, wofi, fuzzel)
+    if command -v update-desktop-database >/dev/null 2>&1; then
+      update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+      gtk-update-icon-cache -f -t "$DATA_HOME/icons/hicolor" >/dev/null 2>&1 || true
+    fi
+    if command -v kbuildsycoca6 >/dev/null 2>&1; then
+      kbuildsycoca6 >/dev/null 2>&1 || true
+    elif command -v kbuildsycoca5 >/dev/null 2>&1; then
+      kbuildsycoca5 >/dev/null 2>&1 || true
+    fi
+    if command -v desktop-file-validate >/dev/null 2>&1; then
+      desktop-file-validate "$DESKTOP_FILE" >/dev/null 2>&1 || warn "desktop-file-validate сообщил предупреждение для $DESKTOP_FILE"
+    fi
+    ok "Ярлык добавлен в меню приложений: $DESKTOP_FILE"
   fi
 fi
 
 printf "\n${BOLD}${GREEN}Готово! Overleaf Without Limits установлен.${NC}\n"
 printf "Запуск:\n"
 if [[ "$PLATFORM" == "macos" ]]; then
-  printf "  • Иконка «Overleaf Without Limits» на Рабочем столе / в Dock\n"
+  printf "  • В Spotlight / ~/Applications / на Рабочем столе / в Dock: «Overleaf Without Limits»\n"
+else
+  printf "  • В меню приложений (rofi / wofi / fuzzel / GNOME / KDE): «Overleaf Without Limits»\n"
+  printf "  • Или командой: ${CYAN}%s${NC}\n" "$LAUNCHER_BIN"
 fi
 printf "  • Или в терминале: ${CYAN}cd \"%s\" && npm start${NC}\n\n" "$INSTALL_DIR"
 
 if [[ "$AUTO_LAUNCH" == "yes" ]]; then
   info "Запускаю Overleaf Without Limits..."
-  if [[ "$PLATFORM" == "macos" ]] && [[ -d "$HOME/Desktop/Overleaf Without Limits.app" ]]; then
+  if [[ "$PLATFORM" == "macos" ]] && [[ -d "$HOME/Applications/Overleaf Without Limits.app" ]]; then
+    open "$HOME/Applications/Overleaf Without Limits.app"
+  elif [[ "$PLATFORM" == "macos" ]] && [[ -d "$HOME/Desktop/Overleaf Without Limits.app" ]]; then
     open "$HOME/Desktop/Overleaf Without Limits.app"
   else
-    nohup "$HOME/.local/bin/overleaf-without-limits" >/dev/null 2>&1 &
+    nohup "$LAUNCHER_BIN" >/dev/null 2>&1 &
   fi
 fi

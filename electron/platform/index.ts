@@ -122,7 +122,7 @@ export function getEnhancedEnv(): NodeJS.ProcessEnv {
   for (const extra of getExtraTexPaths()) {
     const cmp = currentPlatform.isWindows ? extra.toLowerCase() : extra;
     if (!normalizedExisting.has(cmp)) {
-      parts.unshift(extra);
+      parts.push(extra);
       normalizedExisting.add(cmp);
     }
   }
@@ -190,6 +190,10 @@ export async function execTool(
   const resolved = (await findExecutable(cmd)) || cmd;
   const isWinScript =
     currentPlatform.isWindows && /\.(bat|cmd)$/i.test(resolved);
+  const commandToRun =
+    isWinScript && /\s/.test(resolved) && !resolved.startsWith('"')
+      ? `"${resolved}"`
+      : resolved;
 
   const execOpts: ExecFileOptions = {
     ...options,
@@ -198,7 +202,7 @@ export async function execTool(
     shell: isWinScript,
   };
 
-  const result = await execFileAsync(resolved, args, execOpts);
+  const result = await execFileAsync(commandToRun, args, execOpts);
   return {
     stdout: String(result.stdout ?? ''),
     stderr: String(result.stderr ?? ''),
