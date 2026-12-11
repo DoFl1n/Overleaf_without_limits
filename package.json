@@ -1,6 +1,6 @@
 {
   "name": "overleaf-without-limits",
-  "version": "1.0.0",
+  "version": "1.0.3",
   "description": "Local Overleaf-like LaTeX desktop editor with live PDF preview, bidirectional SyncTeX, and drag-and-drop image insertion into PDF",
   "homepage": "https://github.com/DoFl1n/Overleaf_without_limits",
   "repository": {

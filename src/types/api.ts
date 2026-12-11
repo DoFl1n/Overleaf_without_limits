@@ -268,9 +268,48 @@ export interface SaveHandwritingFontResult {
   createdProject?: ProjectInfo;
 }
 
+export type UpdateInstallMode =
+  | 'git-source'
+  | 'auto-installer'
+  | 'dmg-download'
+  | 'manual-release';
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseName: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  publishedAt?: string;
+  assetName?: string;
+  assetDownloadUrl?: string;
+  assetSizeBytes?: number;
+  installMode: UpdateInstallMode;
+  checkedAt: string;
+  error?: string;
+}
+
+export interface AppUpdateProgress {
+  stage: 'idle' | 'checking' | 'downloading' | 'installing' | 'done' | 'error';
+  percent?: number;
+  message: string;
+}
+
+export interface ApplyUpdateResult {
+  success: boolean;
+  message: string;
+  willRelaunch?: boolean;
+  downloadedPath?: string;
+}
+
 export interface OverleafApi {
   platform: PlatformInfo;
   getToolStatus: () => Promise<ToolStatus>;
+  checkForUpdates: () => Promise<AppUpdateInfo>;
+  applyAppUpdate: (info: AppUpdateInfo) => Promise<ApplyUpdateResult>;
+  openExternalUrl: (url: string) => Promise<void>;
+  onUpdateProgress: (callback: (progress: AppUpdateProgress) => void) => () => void;
   getAgentApiInfo: () => Promise<AgentApiInfo>;
   setAgentApiEnabled: (enabled: boolean) => Promise<AgentApiInfo>;
   setActiveProjectContext: (projectRoot: string, mainFile: string, engine: TexEngine) => Promise<void>;

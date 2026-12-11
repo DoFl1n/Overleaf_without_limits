@@ -1,4 +1,4 @@
-import { execFile, type ExecFileOptions } from 'node:child_process';
+import { execFile, spawn, type ExecFileOptions } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import os from 'node:os';
@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { BrowserWindowConstructorOptions, Clipboard } from 'electron';
-import type { PlatformInfo, PlatformOS } from '../../src/types/api';
+import type { PlatformInfo, PlatformOS, UpdateInstallMode } from '../../src/types/api';
 
 const execFileAsync = promisify(execFile);
 
@@ -335,4 +335,148 @@ export function readClipboardFilePaths(clipboard: Clipboard): string[] {
   }
 
   return paths;
+}
+
+export interface ReleaseAssetCandidate {
+  name: string;
+  browser_download_url: string;
+  size: number;
+}
+
+export function getAppImagePath(): string | null {
+  return currentPlatform.isLinux && process.env.APPIMAGE ? process.env.APPIMAGE : null;
+}
+
+/**
+ * Picks the best matching GitHub Release installer asset for the current OS & CPU arch.
+ */
+export function selectReleaseAssetForPlatform(
+  assets: ReleaseAssetCandidate[],
+  platformOs: PlatformOS = currentPlatform.os,
+  arch: string = process.arch,
+  runningAppImage: boolean = Boolean(getAppImagePath())
+): ReleaseAssetCandidate | null {
+  if (!assets || assets.length === 0) return null;
+  const lower = assets.map((a) => ({ asset: a, lc: a.name.toLowerCase() }));
+
+  const archHints =
+    arch === 'arm64'
+      ? ['arm64', 'aarch64']
+      : ['x64', 'amd64', 'x86_64'];
+
+  const pickBest = (
+    list: Array<{ asset: ReleaseAssetCandidate; lc: string }>,
+    pred: (lc: string) => boolean
+  ): ReleaseAssetCandidate | null => {
+    const matches = list.filter((item) => pred(item.lc));
+    if (matches.length === 0) return null;
+    const archMatch = matches.find((m) => archHints.some((h) => m.lc.includes(h)));
+    return (archMatch ?? matches[0]).asset;
+  };
+
+  if (platformOs === 'macos') {
+    return (
+      pickBest(lower, (lc) => lc.endsWith('.dmg')) ??
+      pickBest(lower, (lc) => lc.endsWith('.zip') && (lc.includes('mac') || lc.includes('darwin') || lc.includes('arm64') || lc.includes('x64')))
+    );
+  }
+
+  if (platformOs === 'windows') {
+    return (
+      pickBest(lower, (lc) => lc.endsWith('.exe') && !lc.includes('portable')) ??
+      pickBest(lower, (lc) => lc.endsWith('.exe'))
+    );
+  }
+
+  // Linux
+  if (runningAppImage) {
+    return (
+      pickBest(lower, (lc) => lc.endsWith('.appimage')) ??
+      pickBest(lower, (lc) => lc.endsWith('.deb'))
+    );
+  }
+  return (
+    pickBest(lower, (lc) => lc.endsWith('.deb')) ??
+    pickBest(lower, (lc) => lc.endsWith('.appimage'))
+  );
+}
+
+export function getUpdateInstallMode(
+  isGitSource: boolean,
+  assetName?: string,
+  platformOs: PlatformOS = currentPlatform.os,
+  runningAppImage: boolean = Boolean(getAppImagePath())
+): UpdateInstallMode {
+  if (isGitSource) return 'git-source';
+  if (!assetName) return 'manual-release';
+  const lc = assetName.toLowerCase();
+  if (platformOs === 'windows' && lc.endsWith('.exe')) return 'auto-installer';
+  if (platformOs === 'linux' && lc.endsWith('.appimage') && runningAppImage) {
+    return 'auto-installer';
+  }
+  if (platformOs === 'macos' && (lc.endsWith('.dmg') || lc.endsWith('.zip'))) {
+    return 'dmg-download';
+  }
+  if (platformOs === 'linux' && (lc.endsWith('.deb') || lc.endsWith('.appimage'))) {
+    return 'dmg-download';
+  }
+  return 'manual-release';
+}
+
+export function getNpmCommandName(): string {
+  return currentPlatform.isWindows ? 'npm.cmd' : 'npm';
+}
+
+/**
+ * Executes a downloaded installer or replaces the running AppImage according to OS conventions.
+ */
+export async function executeDownloadedUpdate(
+  downloadedPath: string,
+  openWithOsShell: (filePath: string) => Promise<string>
+): Promise<{ success: boolean; willRelaunch: boolean; message: string }> {
+  const lc = downloadedPath.toLowerCase();
+
+  if (currentPlatform.isWindows && lc.endsWith('.exe')) {
+    const child = spawn(downloadedPath, [], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+    });
+    child.unref();
+    return {
+      success: true,
+      willRelaunch: true,
+      message: 'Установщик новой версии запущен. Приложение закроется для завершения обновления.',
+    };
+  }
+
+  const appImageTarget = getAppImagePath();
+  if (currentPlatform.isLinux && appImageTarget && lc.endsWith('.appimage')) {
+    await fs.chmod(downloadedPath, 0o755);
+    await fs.copyFile(downloadedPath, appImageTarget);
+    await fs.chmod(appImageTarget, 0o755);
+    return {
+      success: true,
+      willRelaunch: true,
+      message: 'AppImage обновлён! Перезапускаем приложение...',
+    };
+  }
+
+  // macOS .dmg/.zip or Linux .deb -> open directly in Finder / Software Installer
+  const errMsg = await openWithOsShell(downloadedPath);
+  if (errMsg) {
+    return {
+      success: false,
+      willRelaunch: false,
+      message: `Файл скачан (${downloadedPath}), но не удалось открыть его автоматически: ${errMsg}`,
+    };
+  }
+
+  return {
+    success: true,
+    willRelaunch: false,
+    message: currentPlatform.isMac
+      ? 'Образ .dmg скачан и открыт — перетащите приложение в папку «Программы».'
+      : `Установщик скачан и открыт: ${path.basename(downloadedPath)}`,
+  };
 }

@@ -12,6 +12,11 @@ import {
   smartInsertImageInTex,
 } from '../electron/services/texInserter';
 import { safeResolve } from '../electron/services/projectService';
+import { compareSemver } from '../electron/services/updateService';
+import {
+  getUpdateInstallMode,
+  selectReleaseAssetForPlatform,
+} from '../electron/platform';
 import { compileMathExpr } from '../src/utils/graphTikz';
 import { compileOdeExpr } from '../src/utils/odeSolver';
 import { parseLatexSelection } from '../src/utils/latexFormulaParser';
@@ -685,6 +690,125 @@ export function verifyPathConfinement(): FormalSuiteSummary {
 
   return {
     suite: 'Path Confinement Invariant (projectService.ts: safeResolve)',
+    totalChecks,
+    passed: totalChecks - failures.length,
+    failures,
+  };
+}
+
+// ============================================================================
+// 4. Hybrid Auto-Updater Semver Order & Cross-Platform Asset Selection
+// ============================================================================
+
+export function verifyUpdateLogic(): FormalSuiteSummary {
+  const failures: FormalCheckFailure[] = [];
+  let totalChecks = 0;
+
+  const semverCases: Array<[string, string, number]> = [
+    ['v1.0.2', '1.0.1', 1],
+    ['1.0.10', '1.0.2', 1],
+    ['2.0.0', '1.9.99', 1],
+    ['1.0.0', '1.0.0-beta.1', 1],
+    ['v1.0.0', '1.0.0', 0],
+    ['1.0.1', 'v1.0.2', -1],
+  ];
+
+  for (const [a, b, expectedSign] of semverCases) {
+    totalChecks++;
+    const got = Math.sign(compareSemver(a, b));
+    if (got !== expectedSign) {
+      failures.push({
+        suite: 'Auto-Updater',
+        caseName: `compareSemver(${a}, ${b})`,
+        details: `Expected sign ${expectedSign}, got ${got}`,
+      });
+    }
+  }
+
+  const assets = [
+    { name: 'Overleaf-Without-Limits-1.0.2-mac-arm64.dmg', browser_download_url: 'https://x/mac-arm64.dmg', size: 100 },
+    { name: 'Overleaf-Without-Limits-1.0.2-mac-x64.dmg', browser_download_url: 'https://x/mac-x64.dmg', size: 100 },
+    { name: 'Overleaf-Without-Limits-Setup-1.0.2-win-x64.exe', browser_download_url: 'https://x/win-setup.exe', size: 100 },
+    { name: 'Overleaf-Without-Limits-Portable-1.0.2-win-x64.exe', browser_download_url: 'https://x/win-portable.exe', size: 100 },
+    { name: 'Overleaf-Without-Limits-1.0.2-linux-x64.AppImage', browser_download_url: 'https://x/linux.AppImage', size: 100 },
+    { name: 'Overleaf-Without-Limits-1.0.2-linux-x64.deb', browser_download_url: 'https://x/linux.deb', size: 100 },
+  ];
+
+  const assetCases: Array<{
+    label: string;
+    os: 'macos' | 'windows' | 'linux';
+    arch: string;
+    appImage: boolean;
+    expectedName: string;
+    expectedMode: string;
+  }> = [
+    {
+      label: 'macOS arm64 packaged',
+      os: 'macos',
+      arch: 'arm64',
+      appImage: false,
+      expectedName: 'Overleaf-Without-Limits-1.0.2-mac-arm64.dmg',
+      expectedMode: 'dmg-download',
+    },
+    {
+      label: 'macOS x64 packaged',
+      os: 'macos',
+      arch: 'x64',
+      appImage: false,
+      expectedName: 'Overleaf-Without-Limits-1.0.2-mac-x64.dmg',
+      expectedMode: 'dmg-download',
+    },
+    {
+      label: 'Windows x64 NSIS auto-installer',
+      os: 'windows',
+      arch: 'x64',
+      appImage: false,
+      expectedName: 'Overleaf-Without-Limits-Setup-1.0.2-win-x64.exe',
+      expectedMode: 'auto-installer',
+    },
+    {
+      label: 'Linux AppImage auto-installer',
+      os: 'linux',
+      arch: 'x64',
+      appImage: true,
+      expectedName: 'Overleaf-Without-Limits-1.0.2-linux-x64.AppImage',
+      expectedMode: 'auto-installer',
+    },
+    {
+      label: 'Linux deb download',
+      os: 'linux',
+      arch: 'x64',
+      appImage: false,
+      expectedName: 'Overleaf-Without-Limits-1.0.2-linux-x64.deb',
+      expectedMode: 'dmg-download',
+    },
+  ];
+
+  for (const tc of assetCases) {
+    totalChecks++;
+    const picked = selectReleaseAssetForPlatform(assets, tc.os, tc.arch, tc.appImage);
+    const mode = getUpdateInstallMode(false, picked?.name, tc.os, tc.appImage);
+    if (picked?.name !== tc.expectedName || mode !== tc.expectedMode) {
+      failures.push({
+        suite: 'Auto-Updater',
+        caseName: tc.label,
+        details: `Expected (${tc.expectedName}, ${tc.expectedMode}), got (${picked?.name}, ${mode})`,
+      });
+    }
+  }
+
+  // Git source checkout always selects git-source auto-update
+  totalChecks++;
+  if (getUpdateInstallMode(true, assets[0].name, 'macos', false) !== 'git-source') {
+    failures.push({
+      suite: 'Auto-Updater',
+      caseName: 'Git source install mode',
+      details: 'Expected git-source for non-packaged git checkout',
+    });
+  }
+
+  return {
+    suite: 'Hybrid Auto-Updater Semver & Asset Selection (updateService.ts / platform)',
     totalChecks,
     passed: totalChecks - failures.length,
     failures,

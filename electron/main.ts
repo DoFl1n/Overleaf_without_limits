@@ -32,8 +32,11 @@ import { compileLatexProject, installTexPackage } from './services/latexCompiler
 import { runSyncTexForward, runSyncTexInverse } from './services/synctexService';
 import { smartInsertBlockInTex, smartInsertImageInTex } from './services/texInserter';
 import { AgentApiServer } from './services/agentApiServer';
+import { applyAppUpdate, checkForAppUpdates } from './services/updateService';
 import type {
   AgentUiEvent,
+  AppUpdateInfo,
+  AppUpdateProgress,
   ClipboardPasteResult,
   CompileRequest,
   CreateTemplatedProjectRequest,
@@ -122,6 +125,54 @@ function initAgentApiServer(): AgentApiServer {
 
 function registerIpcHandlers() {
   ipcMain.handle('tools:status', () => detectToolStatus());
+
+  ipcMain.handle('update:check', async () => {
+    const appRoot = app.getAppPath();
+    return checkForAppUpdates(app.getVersion(), appRoot, app.isPackaged);
+  });
+
+  ipcMain.handle('update:apply', async (_e, info: AppUpdateInfo) => {
+    const appRoot = app.getAppPath();
+    const emitProgress = (progress: AppUpdateProgress) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('update:progress', progress);
+      }
+    };
+
+    const result = await applyAppUpdate(info, {
+      projectRoot: appRoot,
+      isPackaged: app.isPackaged,
+      downloadsDir: app.getPath('downloads'),
+      tempDir: path.join(app.getPath('temp'), 'overleaf-without-limits-updates'),
+      openExternalUrl: async (url) => {
+        if (/^https?:\/\//i.test(url)) {
+          await shell.openExternal(url);
+        }
+      },
+      openWithOsShell: (filePath) => shell.openPath(filePath),
+      onProgress: emitProgress,
+    });
+
+    if (result.success && result.willRelaunch) {
+      const isWindowsExeInstaller =
+        info.installMode === 'auto-installer' &&
+        Boolean(result.downloadedPath?.toLowerCase().endsWith('.exe'));
+      setTimeout(() => {
+        if (!isWindowsExeInstaller) {
+          app.relaunch();
+        }
+        app.quit();
+      }, 900);
+    }
+
+    return result;
+  });
+
+  ipcMain.handle('shell:open-external', async (_e, rawUrl: string) => {
+    if (typeof rawUrl === 'string' && /^https?:\/\//i.test(rawUrl.trim())) {
+      await shell.openExternal(rawUrl.trim());
+    }
+  });
 
   ipcMain.handle('agent-api:info', () => initAgentApiServer().getInfo());
 

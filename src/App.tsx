@@ -18,6 +18,7 @@ import {
 } from './components/PdfViewer';
 import { LogPanel } from './components/LogPanel';
 import type {
+  AppUpdateInfo,
   CustomTemplateInput,
   ImportFileItem,
   LibraryProjectItem,
@@ -45,6 +46,9 @@ const HandwritingFontModal = lazy(() =>
 );
 const AgentAccessModal = lazy(() =>
   import('./components/AgentAccessModal').then((m) => ({ default: m.AgentAccessModal }))
+);
+const UpdateModal = lazy(() =>
+  import('./components/UpdateModal').then((m) => ({ default: m.UpdateModal }))
 );
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp']);
@@ -91,6 +95,8 @@ export default function App() {
   const [prefillOde, setPrefillOde] = useState<ParsedOdeSelection | null>(null);
   const [studioInsertLineOverride, setStudioInsertLineOverride] = useState<number | null>(null);
   const [showAgentAccess, setShowAgentAccess] = useState<boolean>(false);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [showUpdateModal, setShowUpdateModal] = useState<boolean>(false);
   const [templates, setTemplates] = useState<TemplateDescriptor[]>([]);
   const [workspaceDir, setWorkspaceDir] = useState<string>('');
   const [libraryProjects, setLibraryProjects] = useState<LibraryProjectItem[]>([]);
@@ -409,6 +415,19 @@ export default function App() {
       await loadProject(starter);
       await refreshLibrary();
     })();
+  }, []);
+
+  // Quietly check GitHub Releases for app updates 3 seconds after startup
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      window.api
+        .checkForUpdates()
+        .then((info) => {
+          setUpdateInfo(info);
+        })
+        .catch(() => {});
+    }, 3000);
+    return () => window.clearTimeout(timer);
   }, []);
 
   // Cleanup Blob URLs and pending timers on unmount
@@ -993,6 +1012,8 @@ export default function App() {
         }}
         onOpenHandwritingStudio={() => setShowHandwritingStudio(true)}
         onOpenAgentAccess={() => setShowAgentAccess(true)}
+        updateInfo={updateInfo}
+        onOpenUpdateModal={() => setShowUpdateModal(true)}
         onDownloadPdf={handleDownloadPdf}
         hasPdf={Boolean(pdfData)}
         toolStatus={toolStatus}
@@ -1175,6 +1196,14 @@ export default function App() {
 
         {showAgentAccess && (
           <AgentAccessModal onClose={() => setShowAgentAccess(false)} />
+        )}
+
+        {showUpdateModal && (
+          <UpdateModal
+            initialInfo={updateInfo}
+            onUpdateInfoChange={setUpdateInfo}
+            onClose={() => setShowUpdateModal(false)}
+          />
         )}
       </Suspense>
 

@@ -1,10 +1,21 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { detectPlatformInfo } from './platform';
-import type { AgentUiEvent, OverleafApi } from '../src/types/api';
+import type { AgentUiEvent, AppUpdateProgress, OverleafApi } from '../src/types/api';
 
 const api: OverleafApi = {
   platform: detectPlatformInfo(),
   getToolStatus: () => ipcRenderer.invoke('tools:status'),
+  checkForUpdates: () => ipcRenderer.invoke('update:check'),
+  applyAppUpdate: (info) => ipcRenderer.invoke('update:apply', info),
+  openExternalUrl: (url) => ipcRenderer.invoke('shell:open-external', url),
+  onUpdateProgress: (callback: (progress: AppUpdateProgress) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, progress: AppUpdateProgress) =>
+      callback(progress);
+    ipcRenderer.on('update:progress', handler);
+    return () => {
+      ipcRenderer.removeListener('update:progress', handler);
+    };
+  },
   getAgentApiInfo: () => ipcRenderer.invoke('agent-api:info'),
   setAgentApiEnabled: (enabled) => ipcRenderer.invoke('agent-api:set-enabled', enabled),
   setActiveProjectContext: (projectRoot, mainFile, engine) =>

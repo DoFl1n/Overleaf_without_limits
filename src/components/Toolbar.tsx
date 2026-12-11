@@ -17,8 +17,9 @@ import {
   Bot,
   Activity,
   PenTool,
+  ArrowUpCircle,
 } from 'lucide-react';
-import type { TexEngine, ToolStatus } from '../types/api';
+import type { AppUpdateInfo, TexEngine, ToolStatus } from '../types/api';
 import { getPlatform, shortcutLabel } from '../utils/platform';
 
 interface ToolbarProps {
@@ -49,6 +50,8 @@ interface ToolbarProps {
   onOpenOdeVisualizer: () => void;
   onOpenHandwritingStudio: () => void;
   onOpenAgentAccess: () => void;
+  updateInfo: AppUpdateInfo | null;
+  onOpenUpdateModal: () => void;
   onDownloadPdf: () => void;
   hasPdf: boolean;
   toolStatus: ToolStatus | null;
@@ -82,6 +85,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onOpenOdeVisualizer,
   onOpenHandwritingStudio,
   onOpenAgentAccess,
+  updateInfo,
+  onOpenUpdateModal,
   onDownloadPdf,
   hasPdf,
   toolStatus,
@@ -244,6 +249,18 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           <Bot className="w-3.5 h-3.5 text-violet-400" />
           <span>AI</span>
         </button>
+
+        {/* App Update notification pill (shown when a newer GitHub Release is available) */}
+        {updateInfo?.hasUpdate && (
+          <button
+            onClick={onOpenUpdateModal}
+            title={`Доступна новая версия v${updateInfo.latestVersion} (у вас v${updateInfo.currentVersion})`}
+            className="flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-emerald-200 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 transition-colors"
+          >
+            <ArrowUpCircle className="w-3.5 h-3.5 text-emerald-300" />
+            <span>v{updateInfo.latestVersion}</span>
+          </button>
+        )}
 
         {/* SyncTeX Forward */}
         <button

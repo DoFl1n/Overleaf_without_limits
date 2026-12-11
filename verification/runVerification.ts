@@ -13,6 +13,7 @@ import {
   verifyMathAndOdeGrammar,
   verifyPathConfinement,
   verifyTexInserterPda,
+  verifyUpdateLogic,
 } from './parserPda';
 
 function formatLasso(trace: CounterexampleTrace): string {
@@ -84,22 +85,27 @@ function main() {
   const pdaSummary = verifyTexInserterPda();
   const cfgSummary = verifyMathAndOdeGrammar();
   const pathSummary = verifyPathConfinement();
+  const updateSummary = verifyUpdateLogic();
 
   const pdaFailures = printSuiteSummary(pdaSummary);
   const cfgFailures = printSuiteSummary(cfgSummary);
   const pathFailures = printSuiteSummary(pathSummary);
+  const updateFailures = printSuiteSummary(updateSummary);
 
-  const totalKripke = buchiResults.reduce((a, r) => a + r.kripkeStatesExplored, 0);
   const totalProduct = buchiResults.reduce((a, r) => a + r.productStatesExplored, 0);
   const totalBuchiProps = buchiResults.length;
   const totalFormalChecks =
-    pdaSummary.totalChecks + cfgSummary.totalChecks + pathSummary.totalChecks;
-  const totalFailures = buchiFailures + pdaFailures + cfgFailures + pathFailures;
+    pdaSummary.totalChecks +
+    cfgSummary.totalChecks +
+    pathSummary.totalChecks +
+    updateSummary.totalChecks;
+  const formalFailures = pdaFailures + cfgFailures + pathFailures + updateFailures;
+  const totalFailures = buchiFailures + formalFailures;
 
   console.log('\n======================================================================');
   console.log(
     ` SUMMARY: Büchi LTL properties=${totalBuchiProps - buchiFailures}/${totalBuchiProps} passed ` +
-      `(product states=${totalProduct}), Formal PDA/CFG/Path checks=${totalFormalChecks - (pdaFailures + cfgFailures + pathFailures)}/${totalFormalChecks} passed.`
+      `(product states=${totalProduct}), Formal PDA/CFG/Path/Update checks=${totalFormalChecks - formalFailures}/${totalFormalChecks} passed.`
   );
   console.log(` TOTAL FAILURES / COUNTEREXAMPLES: ${totalFailures}`);
   console.log('======================================================================');
