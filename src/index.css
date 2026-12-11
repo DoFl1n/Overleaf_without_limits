@@ -108,3 +108,36 @@
 .pdf-text-layer span::selection {
   background: rgba(16, 185, 129, 0.32);
 }
+
+/* Interactive PDF link annotations (TOC, \ref, \cite, \href) */
+.pdf-link-annotation {
+  position: absolute;
+  cursor: pointer;
+  border-radius: 3px;
+  transition: background-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.pdf-link-annotation:hover {
+  background-color: rgba(59, 130, 246, 0.14);
+  box-shadow: inset 0 -1.5px 0 rgba(59, 130, 246, 0.55);
+}
+
+.pdf-link-annotation:active {
+  background-color: rgba(59, 130, 246, 0.24);
+}
+
+@keyframes pdf-link-arrival-flash {
+  0% {
+    opacity: 0.9;
+  }
+  65% {
+    opacity: 0.55;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.pdf-link-arrival {
+  animation: pdf-link-arrival-flash 1.6s ease-out forwards;
+}

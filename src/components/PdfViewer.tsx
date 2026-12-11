@@ -8,6 +8,7 @@ import {
   ImagePlus,
   Loader2,
   MousePointerClick,
+  ArrowLeft,
 } from 'lucide-react';
 import type { ImagePlacement, SyncTexForwardBox } from '../types/api';
 import { OWL_PROJECT_FILE_MIME } from './FileTree';
@@ -32,6 +33,23 @@ export interface DroppedImagePayload {
   placement: ImagePlacement;
 }
 
+interface PdfLinkItem {
+  id: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  dest?: string | unknown[];
+  url?: string;
+  action?: string;
+}
+
+interface LinkArrivalHighlight {
+  page: number;
+  yPx: number;
+  nonce: number;
+}
+
 interface PdfViewerProps {
   pdfData: Uint8Array | null;
   isCompiling: boolean;
@@ -45,9 +63,13 @@ interface PdfPageViewProps {
   pdfDoc: pdfjsLib.PDFDocumentProxy;
   pageNumber: number;
   scale: number;
+  defaultPageSize: { width: number; height: number };
   highlightBoxes: SyncTexForwardBox[];
   highlightNonce: number;
+  arrivalHighlight: LinkArrivalHighlight | null;
+  forceRender: boolean;
   onInverseSync: (page: number, x: number, y: number) => void;
+  onNavigateLink: (link: PdfLinkItem, sourcePage: number) => void;
   onDropImageOnPage: (
     page: number,
     x: number,
@@ -58,29 +80,61 @@ interface PdfPageViewProps {
 }
 
 const ACCEPTED_IMAGE_EXT = /\.(png|jpe?g|gif|webp|pdf|eps)$/i;
+const SINGLE_CLICK_DELAY_MS = 230;
 
 const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
   pdfDoc,
   pageNumber,
   scale,
+  defaultPageSize,
   highlightBoxes,
   highlightNonce,
+  arrivalHighlight,
+  forceRender,
   onInverseSync,
+  onNavigateLink,
   onDropImageOnPage,
   registerPageRef,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
+  const pendingLinkTimerRef = useRef<number | null>(null);
+  const linkPointerDownRef = useRef<{ x: number; y: number } | null>(null);
+
   const [dimensions, setDimensions] = useState<{ width: number; height: number }>({
-    width: 595 * scale,
-    height: 842 * scale,
+    width: defaultPageSize.width * scale,
+    height: defaultPageSize.height * scale,
   });
+
+  useEffect(() => {
+    setDimensions({
+      width: defaultPageSize.width * scale,
+      height: defaultPageSize.height * scale,
+    });
+  }, [defaultPageSize.width, defaultPageSize.height, scale]);
   const [isVisible, setIsVisible] = useState<boolean>(pageNumber <= 3);
+  const [links, setLinks] = useState<PdfLinkItem[]>([]);
   const [dropGuideY, setDropGuideY] = useState<number | null>(null);
   const [clickRipple, setClickRipple] = useState<{ x: number; y: number; key: number } | null>(
     null
   );
+
+  const cancelPendingLinkClick = useCallback(() => {
+    if (pendingLinkTimerRef.current !== null) {
+      window.clearTimeout(pendingLinkTimerRef.current);
+      pendingLinkTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => cancelPendingLinkClick();
+  }, [cancelPendingLinkClick]);
+
+  // Cancel any pending link navigation if the underlying PDF changes
+  useEffect(() => {
+    cancelPendingLinkClick();
+  }, [pdfDoc, cancelPendingLinkClick]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -106,10 +160,12 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
     };
   }, [pageNumber, registerPageRef]);
 
-  // Force-render immediately if forward SyncTeX targets this page
+  // Force-render immediately if forward SyncTeX or a TOC/link jump targets this page
   useEffect(() => {
-    if (highlightBoxes.length > 0) setIsVisible(true);
-  }, [highlightBoxes]);
+    if (highlightBoxes.length > 0 || forceRender) {
+      setIsVisible(true);
+    }
+  }, [highlightBoxes, forceRender]);
 
   useEffect(() => {
     if (!isVisible) return;
@@ -145,13 +201,16 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
         await renderTask.promise;
         if (cancelled) return;
 
-        // Render lightweight selectable text layer so double-clicking words works naturally
+        // Render lightweight selectable text layer & extract interactive PDF link annotations in parallel
+        const [textContent, annotations] = await Promise.all([
+          page.getTextContent(),
+          page.getAnnotations({ intent: 'display' }).catch(() => []),
+        ]);
+        if (cancelled) return;
+
         const textLayerDiv = textLayerRef.current;
         if (textLayerDiv) {
           textLayerDiv.innerHTML = '';
-          const textContent = await page.getTextContent();
-          if (cancelled) return;
-
           const frag = document.createDocumentFragment();
           for (const item of textContent.items) {
             if (!('str' in item) || !item.str) continue;
@@ -173,6 +232,54 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
           }
           textLayerDiv.appendChild(frag);
         }
+
+        // Parse Link annotations (TOC, \ref, \eqref, \cite, footnotes, external \href/\url)
+        const parsedLinks: PdfLinkItem[] = [];
+        for (let idx = 0; idx < annotations.length; idx++) {
+          const annot = annotations[idx] as {
+            id?: string;
+            subtype?: string;
+            rect?: [number, number, number, number];
+            dest?: string | unknown[] | null;
+            url?: string | null;
+            unsafeUrl?: string | null;
+            action?: string | null;
+          };
+          if (annot?.subtype !== 'Link' || !Array.isArray(annot.rect) || annot.rect.length < 4) {
+            continue;
+          }
+          const rawUrl =
+            typeof annot.url === 'string' && annot.url
+              ? annot.url
+              : typeof annot.unsafeUrl === 'string' && annot.unsafeUrl
+                ? annot.unsafeUrl
+                : undefined;
+          const safeUrl = rawUrl && /^https?:\/\//i.test(rawUrl) ? rawUrl : undefined;
+          const dest =
+            typeof annot.dest === 'string' || Array.isArray(annot.dest) ? annot.dest : undefined;
+          const action = typeof annot.action === 'string' ? annot.action : undefined;
+
+          if (!dest && !safeUrl && !action) continue;
+
+          const [vx1, vy1, vx2, vy2] = viewport.convertToViewportRectangle(annot.rect);
+          const left = Math.min(vx1, vx2);
+          const top = Math.min(vy1, vy2);
+          const width = Math.abs(vx2 - vx1);
+          const height = Math.abs(vy2 - vy1);
+          if (width < 2 || height < 2) continue;
+
+          parsedLinks.push({
+            id: annot.id || `p${pageNumber}-l${idx}`,
+            left,
+            top,
+            width,
+            height,
+            dest,
+            url: safeUrl,
+            action,
+          });
+        }
+        setLinks(parsedLinks);
       } catch (err: unknown) {
         if (
           err &&
@@ -213,10 +320,51 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
     };
   };
 
+  // Double-click ANYWHERE on the page (including on a TOC/ref link!) cancels pending link click
+  // and immediately performs SyncTeX inverse search to the exact .tex line.
   const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    cancelPendingLinkClick();
     const { ptX, ptY, relX, relY } = toPdfPoints(e.clientX, e.clientY);
     setClickRipple({ x: relX, y: relY, key: Date.now() });
     onInverseSync(pageNumber, ptX, ptY);
+  };
+
+  const handleLinkMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    linkPointerDownRef.current = { x: e.clientX, y: e.clientY };
+  };
+
+  const handleLinkClick = (e: React.MouseEvent<HTMLDivElement>, link: PdfLinkItem) => {
+    if (e.button !== 0) return;
+
+    // Second click of a double-click -> cancel pending link jump so dblclick SyncTeX wins cleanly
+    if (e.detail >= 2) {
+      cancelPendingLinkClick();
+      return;
+    }
+
+    // Ignore click if user dragged to select text
+    const start = linkPointerDownRef.current;
+    if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 5) {
+      return;
+    }
+    if (window.getSelection()?.toString().trim()) {
+      return;
+    }
+
+    // Cmd/Ctrl + Click navigates immediately; normal single click waits 230ms to disambiguate from dblclick
+    if (e.metaKey || e.ctrlKey) {
+      cancelPendingLinkClick();
+      onNavigateLink(link, pageNumber);
+      return;
+    }
+
+    cancelPendingLinkClick();
+    pendingLinkTimerRef.current = window.setTimeout(() => {
+      pendingLinkTimerRef.current = null;
+      if (window.getSelection()?.toString().trim()) return;
+      onNavigateLink(link, pageNumber);
+    }, SINGLE_CLICK_DELAY_MS);
   };
 
   const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
@@ -249,7 +397,7 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
       return;
     }
 
-    // 2. Otherwise handle external file dragged from Finder / OS
+    // 2. Otherwise handle external file dragged from OS file manager
     const files = Array.from(e.dataTransfer.files);
     const imageFile = files.find(
       (f) => f.type.startsWith('image/') || ACCEPTED_IMAGE_EXT.test(f.name)
@@ -274,6 +422,42 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
       <canvas ref={canvasRef} className="block" />
       <div ref={textLayerRef} className="pdf-text-layer" />
 
+      {/* Interactive PDF link annotations (TOC, \ref, \cite, \href) */}
+      {links.length > 0 && (
+        <div className="pointer-events-none absolute inset-0 z-10">
+          {links.map((link) => (
+            <div
+              key={link.id}
+              role="link"
+              tabIndex={-1}
+              title={
+                link.url
+                  ? `Клик — открыть ${link.url} · Двойной клик — перейти в код`
+                  : 'Клик — перейти к разделу в PDF · Двойной клик — перейти в код'
+              }
+              style={{
+                left: link.left,
+                top: link.top,
+                width: link.width,
+                height: link.height,
+              }}
+              onMouseDown={handleLinkMouseDown}
+              onClick={(e) => handleLinkClick(e, link)}
+              className="pdf-link-annotation pointer-events-auto"
+            />
+          ))}
+        </div>
+      )}
+
+      {/* Link arrival highlight band */}
+      {arrivalHighlight && arrivalHighlight.page === pageNumber && (
+        <div
+          key={arrivalHighlight.nonce}
+          style={{ top: Math.max(4, Math.min(dimensions.height - 28, arrivalHighlight.yPx - 4)) }}
+          className="pdf-link-arrival pointer-events-none absolute left-3 right-3 h-7 rounded bg-sky-400/25 border-l-2 border-sky-500 z-10"
+        />
+      )}
+
       {/* SyncTeX Forward highlight boxes */}
       {highlightBoxes.map((box, idx) => {
         const left = Math.max(0, box.h * scale - 2);
@@ -284,7 +468,7 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
           <div
             key={`${highlightNonce}-${idx}`}
             style={{ left, top, width, height }}
-            className="pdf-synctex-box pointer-events-none absolute rounded-sm bg-emerald-400/35 border border-emerald-500/80"
+            className="pdf-synctex-box pointer-events-none absolute rounded-sm bg-emerald-400/35 border border-emerald-500/80 z-10"
           />
         );
       })}
@@ -294,7 +478,7 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
         <div
           key={clickRipple.key}
           style={{ left: clickRipple.x - 10, top: clickRipple.y - 10 }}
-          className="pdf-synctex-box pointer-events-none absolute w-5 h-5 rounded-full bg-emerald-500/35 border-2 border-emerald-500"
+          className="pdf-synctex-box pointer-events-none absolute w-5 h-5 rounded-full bg-emerald-500/35 border-2 border-emerald-500 z-20"
         />
       )}
 
@@ -332,10 +516,16 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
+  const [defaultPageSize, setDefaultPageSize] = useState<{ width: number; height: number }>({
+    width: 595,
+    height: 842,
+  });
   const [scale, setScale] = useState(1.15);
   const [dropPlacement, setDropPlacement] = useState<ImagePlacement>('here');
   const [dropWidth, setDropWidth] = useState<number>(0.8);
   const [pdfError, setPdfError] = useState<string | null>(null);
+  const [arrivalHighlight, setArrivalHighlight] = useState<LinkArrivalHighlight | null>(null);
+  const [navHistory, setNavHistory] = useState<number[]>([]);
 
   const registerPageRef = useCallback((page: number, el: HTMLDivElement | null) => {
     if (el) pageRefs.current.set(page, el);
@@ -344,7 +534,11 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
 
   // Load PDF document from Uint8Array whenever a new compile completes
   useEffect(() => {
-    if (!pdfData || pdfData.byteLength === 0) return;
+    if (!pdfData || pdfData.byteLength === 0) {
+      setNavHistory([]);
+      setArrivalHighlight(null);
+      return;
+    }
 
     let cancelled = false;
     let activeTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
@@ -356,6 +550,19 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         const copy = new Uint8Array(pdfData!);
         activeTask = pdfjsLib.getDocument({ data: copy });
         const doc = await activeTask.promise;
+        if (cancelled) {
+          doc.destroy();
+          return;
+        }
+        try {
+          const firstPage = await doc.getPage(1);
+          const baseVp = firstPage.getViewport({ scale: 1 });
+          if (!cancelled && baseVp.width > 0 && baseVp.height > 0) {
+            setDefaultPageSize({ width: baseVp.width, height: baseVp.height });
+          }
+        } catch {
+          // keep A4 fallback
+        }
         if (cancelled) {
           doc.destroy();
           return;
@@ -408,6 +615,118 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       behavior: 'smooth',
     });
   }, [forwardSync, scale]);
+
+  const scrollToPdfTarget = useCallback(
+    (targetPage: number, yPxOnPage: number) => {
+      const scroller = scrollContainerRef.current;
+      const pageEl = pageRefs.current.get(targetPage);
+      if (!scroller || !pageEl) return;
+
+      // Remember current scroll position for the "← Назад" back button (capped at 20 steps)
+      const prevTop = scroller.scrollTop;
+      setNavHistory((prev) => [...prev.slice(-19), prevTop]);
+
+      setArrivalHighlight({
+        page: targetPage,
+        yPx: Math.max(0, yPxOnPage),
+        nonce: Date.now(),
+      });
+
+      const targetTop = Math.max(0, pageEl.offsetTop + Math.max(0, yPxOnPage) - 28);
+      scroller.scrollTo({
+        top: targetTop,
+        behavior: 'smooth',
+      });
+    },
+    []
+  );
+
+  // Resolve PDF internal destinations (TOC, \ref, \eqref, \cite, footnotes) or open external URLs
+  const handleNavigateLink = useCallback(
+    async (link: PdfLinkItem, sourcePage: number) => {
+      if (link.url) {
+        window.api.openExternalUrl(link.url).catch(() => {});
+        return;
+      }
+
+      const doc = pdfDocRef.current;
+      if (!doc) return;
+
+      // Handle named PDF actions (NextPage, PrevPage, FirstPage, LastPage)
+      if (link.action && !link.dest) {
+        let targetPage: number | null = null;
+        if (link.action === 'FirstPage') targetPage = 1;
+        else if (link.action === 'LastPage') targetPage = doc.numPages;
+        else if (link.action === 'NextPage') targetPage = Math.min(doc.numPages, sourcePage + 1);
+        else if (link.action === 'PrevPage') targetPage = Math.max(1, sourcePage - 1);
+        if (targetPage !== null) {
+          scrollToPdfTarget(targetPage, 0);
+        }
+        return;
+      }
+
+      if (!link.dest) return;
+
+      try {
+        const explicitDest =
+          typeof link.dest === 'string'
+            ? await doc.getDestination(link.dest)
+            : link.dest;
+
+        if (!Array.isArray(explicitDest) || explicitDest.length === 0) return;
+
+        const destRef = explicitDest[0];
+        let pageIndex: number | null = null;
+        if (typeof destRef === 'number') {
+          pageIndex = destRef;
+        } else if (destRef && typeof destRef === 'object') {
+          pageIndex = await doc.getPageIndex(destRef as Parameters<typeof doc.getPageIndex>[0]);
+        }
+
+        if (pageIndex === null || pageIndex < 0 || pageIndex >= doc.numPages) return;
+        const targetPage = pageIndex + 1;
+
+        // Compute exact vertical offset inside the destination page (XYZ / FitH / FitBH / FitR)
+        let yPx = 0;
+        const fitTypeObj = explicitDest[1] as { name?: string } | undefined;
+        const fitType = fitTypeObj?.name;
+        let pdfY: number | null = null;
+
+        if (fitType === 'XYZ' && typeof explicitDest[3] === 'number') {
+          pdfY = explicitDest[3];
+        } else if ((fitType === 'FitH' || fitType === 'FitBH') && typeof explicitDest[2] === 'number') {
+          pdfY = explicitDest[2];
+        } else if (fitType === 'FitR' && typeof explicitDest[5] === 'number') {
+          pdfY = explicitDest[5];
+        }
+
+        if (pdfY !== null && Number.isFinite(pdfY)) {
+          const destPageObj = await doc.getPage(targetPage);
+          const vp = destPageObj.getViewport({ scale });
+          const [, viewportY] = vp.convertToViewportPoint(0, pdfY);
+          if (Number.isFinite(viewportY)) {
+            yPx = Math.max(0, Math.min(vp.height - 20, viewportY));
+          }
+        }
+
+        scrollToPdfTarget(targetPage, yPx);
+      } catch {
+        // Ignore malformed PDF destinations gracefully
+      }
+    },
+    [scale, scrollToPdfTarget]
+  );
+
+  const handleNavigateBack = useCallback(() => {
+    const scroller = scrollContainerRef.current;
+    if (!scroller || navHistory.length === 0) return;
+    const prevTop = navHistory[navHistory.length - 1];
+    setNavHistory((prev) => prev.slice(0, -1));
+    scroller.scrollTo({
+      top: Math.max(0, prevTop),
+      behavior: 'smooth',
+    });
+  }, [navHistory]);
 
   const handleFitWidth = async () => {
     if (!pdfDoc || !scrollContainerRef.current) return;
@@ -498,6 +817,16 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
               Стр.: {numPages}
             </span>
           )}
+          {navHistory.length > 0 && (
+            <button
+              onClick={handleNavigateBack}
+              title="Вернуться к предыдущему месту в PDF"
+              className="ml-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 text-[11px] transition-colors"
+            >
+              <ArrowLeft className="w-3 h-3" />
+              <span>Назад</span>
+            </button>
+          )}
         </div>
 
         {/* Image drag-and-drop placement defaults */}
@@ -570,15 +899,20 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
           Array.from({ length: numPages }, (_, idx) => idx + 1).map((pageNum) => {
             const boxesForPage =
               forwardSync?.boxes.filter((b) => b.page === pageNum) ?? [];
+            const isArrivalTarget = arrivalHighlight?.page === pageNum;
             return (
               <PdfPageView
                 key={pageNum}
                 pdfDoc={pdfDoc}
                 pageNumber={pageNum}
                 scale={scale}
+                defaultPageSize={defaultPageSize}
                 highlightBoxes={boxesForPage}
                 highlightNonce={forwardSync?.nonce ?? 0}
+                arrivalHighlight={isArrivalTarget ? arrivalHighlight : null}
+                forceRender={isArrivalTarget}
                 onInverseSync={onInverseSync}
+                onNavigateLink={handleNavigateLink}
                 onDropImageOnPage={handleDropImageOnPage}
                 registerPageRef={registerPageRef}
               />
@@ -588,9 +922,9 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       </div>
 
       {/* Subtle footer hint */}
-      <div className="h-6 px-3 border-t border-white/8 bg-[#151821] flex items-center justify-between text-[10.5px] text-slate-500 shrink-0">
-        <span>Двойной клик по слову → переход в код (SyncTeX)</span>
-        <span>Перетащите фото на страницу → вставка в код</span>
+      <div className="h-6 px-3 border-t border-white/8 bg-[#151821] flex items-center justify-between text-[10.5px] text-slate-500 shrink-0 gap-2">
+        <span className="truncate">Клик по оглавлению/ссылке → переход в PDF · Двойной клик → в код (SyncTeX)</span>
+        <span className="shrink-0 hidden sm:inline">Перетащите фото → вставка в код</span>
       </div>
     </div>
   );
