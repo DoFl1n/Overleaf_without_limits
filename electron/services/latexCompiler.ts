@@ -52,6 +52,7 @@ export function parseLatexLog(rawLog: string): {
   const logs: LogEntry[] = [];
   const missingSet = new Set<string>();
   const seenKeys = new Set<string>();
+  let missingCyrillicGlyphs = 0;
 
   const lines = rawLog.split(/\r?\n/);
 
@@ -77,6 +78,11 @@ export function parseLatexLog(rawLog: string): {
     const fontMatch = line.match(/Font .*?=([^\s]+) at .* not loadable/i);
     if (fontMatch) {
       missingSet.add(fontMatch[1].trim());
+    }
+
+    // Missing Cyrillic glyphs (common when compiling a pdfLaTeX T2A doc with LuaLaTeX/XeLaTeX)
+    if (/Missing character:\s*There is no .*\(U\+04[0-9A-F]{2}\)/i.test(line)) {
+      missingCyrillicGlyphs++;
     }
 
     // 1. Cross-platform file-line-error style (Unix ./main.tex:42: or Windows C:/.../main.tex:42:)
@@ -148,6 +154,14 @@ export function parseLatexLog(rawLog: string): {
         raw: line,
       });
     }
+  }
+
+  if (missingCyrillicGlyphs > 0) {
+    pushEntry({
+      severity: 'warning',
+      message: `В текущем шрифте отсутствуют кириллические символы (${missingCyrillicGlyphs} шт.): движок LuaLaTeX/XeLaTeX не использует T2A/paratype. Переключите движок на pdfLaTeX или задайте кириллический шрифт через fontspec.`,
+      raw: `Missing character: ${missingCyrillicGlyphs} Cyrillic glyphs missing in selected font.`,
+    });
   }
 
   return {

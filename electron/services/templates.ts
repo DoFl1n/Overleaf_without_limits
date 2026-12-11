@@ -12,6 +12,49 @@ function escapeLatexText(input: string): string {
     .replace(/~/g, '\\textasciitilde{}');
 }
 
+/**
+ * Generates an engine-adaptive Cyrillic font preamble so documents render
+ * Russian text cleanly on pdfLaTeX, LuaLaTeX, AND XeLaTeX across Windows, macOS, and Linux.
+ */
+function buildCyrillicPreamble(pdfFont: 'paratype' | 'tempora'): string {
+  const mainFallbackChain =
+    pdfFont === 'tempora'
+      ? `\\IfFontExistsTF{Times New Roman}{\\setmainfont{Times New Roman}}{%\n` +
+        `    \\IfFontExistsTF{Liberation Serif}{\\setmainfont{Liberation Serif}}{%\n` +
+        `      \\IfFontExistsTF{DejaVu Serif}{\\setmainfont{DejaVu Serif}}{\\setmainfont{CMU Serif}}%\n` +
+        `    }%\n` +
+        `  }`
+      : `\\IfFontExistsTF{PT Serif}{\\setmainfont{PT Serif}}{%\n` +
+        `    \\IfFontExistsTF{Times New Roman}{\\setmainfont{Times New Roman}}{%\n` +
+        `      \\IfFontExistsTF{Liberation Serif}{\\setmainfont{Liberation Serif}}{%\n` +
+        `        \\IfFontExistsTF{DejaVu Serif}{\\setmainfont{DejaVu Serif}}{\\setmainfont{CMU Serif}}%\n` +
+        `      }%\n` +
+        `    }%\n` +
+        `  }`;
+
+  return [
+    `\\usepackage{iftex}`,
+    `\\ifPDFTeX`,
+    `  \\usepackage{${pdfFont}}`,
+    `  \\usepackage[utf8]{inputenc}`,
+    `  \\usepackage[T2A]{fontenc}`,
+    `  \\usepackage[english,russian]{babel}`,
+    `\\else`,
+    `  \\usepackage{fontspec}`,
+    `  \\usepackage[english,russian]{babel}`,
+    `  ${mainFallbackChain}`,
+    `  \\IfFontExistsTF{PT Sans}{\\setsansfont{PT Sans}}{%`,
+    `    \\IfFontExistsTF{Arial}{\\setsansfont{Arial}}{%`,
+    `      \\IfFontExistsTF{Liberation Sans}{\\setsansfont{Liberation Sans}}{\\setsansfont{DejaVu Sans}}%`,
+    `    }%`,
+    `  }`,
+    `  \\IfFontExistsTF{PT Mono}{\\setmonofont{PT Mono}}{%`,
+    `    \\IfFontExistsTF{Consolas}{\\setmonofont{Consolas}}{\\setmonofont{DejaVu Sans Mono}}%`,
+    `  }`,
+    `\\fi`,
+  ].join('\n');
+}
+
 export const LATEX_TEMPLATES: LatexTemplate[] = [
   {
     id: 'kostrikin',
@@ -30,10 +73,7 @@ export const LATEX_TEMPLATES: LatexTemplate[] = [
       const author = escapeLatexText(rawAuthor || 'Автор');
       return `\\documentclass[11pt,a4paper]{report}
 
-\\usepackage{tempora}
-\\usepackage[utf8]{inputenc}
-\\usepackage[T2A]{fontenc}
-\\usepackage[russian]{babel}
+${buildCyrillicPreamble('tempora')}
 \\usepackage{xcolor}
 \\usepackage{indentfirst}
 \\usepackage{amsmath,amssymb,amsthm,mathtools}
@@ -196,10 +236,7 @@ export const LATEX_TEMPLATES: LatexTemplate[] = [
       const author = escapeLatexText(rawAuthor || 'Автор');
       return `\\documentclass[11pt,a4paper]{report}
 
-\\usepackage{paratype}
-\\usepackage[utf8]{inputenc}
-\\usepackage[T2A]{fontenc}
-\\usepackage[russian]{babel}
+${buildCyrillicPreamble('paratype')}
 \\usepackage{xcolor}
 \\usepackage{indentfirst}
 \\usepackage{amsmath,amssymb,amsthm,mathtools}
@@ -360,10 +397,7 @@ export const LATEX_TEMPLATES: LatexTemplate[] = [
       const author = escapeLatexText(rawAuthor || 'Автор');
       return `\\documentclass[11pt,a4paper,oneside]{book}
 
-\\usepackage{paratype}
-\\usepackage[utf8]{inputenc}
-\\usepackage[T2A]{fontenc}
-\\usepackage[russian]{babel}
+${buildCyrillicPreamble('paratype')}
 \\usepackage{xcolor}
 \\usepackage{indentfirst}
 \\usepackage{amsmath,amssymb,amsthm}
@@ -474,10 +508,7 @@ export const LATEX_TEMPLATES: LatexTemplate[] = [
       const author = escapeLatexText(rawAuthor || 'Автор');
       return `\\documentclass[11pt,a4paper]{article}
 
-\\usepackage[utf8]{inputenc}
-\\usepackage[T2A]{fontenc}
-\\usepackage[russian]{babel}
-\\usepackage{paratype}
+${buildCyrillicPreamble('paratype')}
 \\usepackage{amsmath,amssymb,amsthm,mathtools}
 \\usepackage{graphicx}
 \\usepackage{float}
@@ -603,10 +634,7 @@ export const LATEX_TEMPLATES: LatexTemplate[] = [
       const author = escapeLatexText(rawAuthor || 'И. И. Иванов');
       return `\\documentclass[10pt,a4paper,twocolumn]{article}
 
-\\usepackage{tempora}
-\\usepackage[utf8]{inputenc}
-\\usepackage[T2A]{fontenc}
-\\usepackage[english,russian]{babel}
+${buildCyrillicPreamble('tempora')}
 \\usepackage{xcolor}
 \\usepackage{amsmath,amssymb,amsthm}
 \\usepackage{graphicx}
@@ -703,10 +731,7 @@ export const LATEX_TEMPLATES: LatexTemplate[] = [
       const author = escapeLatexText(rawAuthor || 'Иванов И. И.');
       return `\\documentclass[14pt,a4paper]{extreport}
 
-\\usepackage{tempora}
-\\usepackage[utf8]{inputenc}
-\\usepackage[T2A]{fontenc}
-\\usepackage[russian]{babel}
+${buildCyrillicPreamble('tempora')}
 \\usepackage{xcolor}
 \\usepackage{indentfirst}
 \\usepackage{setspace}
@@ -825,10 +850,7 @@ export const LATEX_TEMPLATES: LatexTemplate[] = [
       const author = escapeLatexText(rawAuthor || 'Автор');
       return `\\documentclass[aspectratio=169,11pt]{beamer}
 
-\\usepackage{paratype}
-\\usepackage[utf8]{inputenc}
-\\usepackage[T2A]{fontenc}
-\\usepackage[russian]{babel}
+${buildCyrillicPreamble('paratype')}
 \\usepackage{amsmath,amssymb}
 \\usepackage{graphicx}
 \\usepackage{booktabs}
@@ -1140,10 +1162,7 @@ end, "owl_handwriting_jitter")
       const author = escapeLatexText(rawAuthor || 'Автор');
       return `\\documentclass[12pt,a4paper]{article}
 
-\\usepackage{paratype}
-\\usepackage[utf8]{inputenc}
-\\usepackage[T2A]{fontenc}
-\\usepackage[english,russian]{babel}
+${buildCyrillicPreamble('paratype')}
 \\usepackage{amsmath,amssymb}
 \\usepackage{graphicx}
 \\usepackage{float}

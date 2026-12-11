@@ -62,13 +62,13 @@ function Install-OverleafWithoutLimits {
     }
   }
 
-  function Find-MiktexInitexmf {
-    $cmd = Get-Command "initexmf.exe" -ErrorAction SilentlyContinue
+  function Find-MiktexTool([string]$exeName) {
+    $cmd = Get-Command $exeName -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
     $candidates = @(
-      (Join-Path $env:LOCALAPPDATA "Programs\MiKTeX\miktex\bin\x64\initexmf.exe"),
-      (Join-Path $env:ProgramFiles "MiKTeX\miktex\bin\x64\initexmf.exe"),
-      (Join-Path $env:ProgramFiles "MiKTeX 2.9\miktex\bin\x64\initexmf.exe")
+      (Join-Path $env:LOCALAPPDATA "Programs\MiKTeX\miktex\bin\x64\$exeName"),
+      (Join-Path $env:ProgramFiles "MiKTeX\miktex\bin\x64\$exeName"),
+      (Join-Path $env:ProgramFiles "MiKTeX 2.9\miktex\bin\x64\$exeName")
     )
     foreach ($p in $candidates) {
       if ($p -and (Test-Path $p)) { return $p }
@@ -76,11 +76,39 @@ function Install-OverleafWithoutLimits {
     return $null
   }
 
-  function Enable-MiktexAutoInstall {
-    $initexmf = Find-MiktexInitexmf
+  function Configure-MiktexFontsAndPackages {
+    $initexmf = Find-MiktexTool "initexmf.exe"
+    $mpm = Find-MiktexTool "mpm.exe"
     if ($initexmf) {
-      Write-Info "Configuring MiKTeX for silent automatic package installation..."
+      Write-Info "Configuring MiKTeX for silent automatic package/font installation..."
       $null = Invoke-Native $initexmf @("--set-config-value", "[MPM]AutoInstall=1")
+    }
+    if ($mpm) {
+      Write-Info "Updating MiKTeX package database and installing Cyrillic fonts & style packages..."
+      $null = Invoke-Native $mpm @("--update-db")
+      $pkgs = @(
+        "babel-russian", "cyrillic", "paratype", "tempora", "lh", "cm-super",
+        "tcolorbox", "pgf", "fancyhdr", "titlesec", "geometry", "float",
+        "booktabs", "hyperref", "xcolor", "enumitem", "setspace", "extsizes",
+        "abstract", "beamer", "beamertheme-metropolis", "pgfopts", "eso-pic",
+        "luacode", "unicode-math", "miama", "fontspec", "iftex", "environ",
+        "trimspaces", "listings", "mathtools", "amsmath", "amsfonts"
+      )
+      $installArgs = @()
+      foreach ($p in $pkgs) {
+        $installArgs += "--install=$p"
+      }
+      $batchCode = Invoke-Native $mpm $installArgs
+      if ($batchCode -ne 0) {
+        foreach ($p in $pkgs) {
+          $null = Invoke-Native $mpm @("--install=$p")
+        }
+      }
+    }
+    if ($initexmf) {
+      Write-Info "Refreshing MiKTeX filename database and font maps..."
+      $null = Invoke-Native $initexmf @("--update-fndb")
+      $null = Invoke-Native $initexmf @("--mkmaps")
     }
   }
 
@@ -205,7 +233,7 @@ function Install-OverleafWithoutLimits {
   # 5. Check / auto-install LaTeX (MiKTeX / TeX Live)
   if (Test-HasWindowsTex) {
     Write-Ok "LaTeX engine found."
-    Enable-MiktexAutoInstall
+    Configure-MiktexFontsAndPackages
   } else {
     Write-Warn "LaTeX (MiKTeX / TeX Live) was not found."
     $shouldInstallTex = $false
@@ -225,7 +253,7 @@ function Install-OverleafWithoutLimits {
       Write-Info "Installing MiKTeX via winget..."
       $null = Invoke-Native "winget" @("install", "--id", "MiKTeX.MiKTeX", "-e", "--source", "winget", "--accept-package-agreements", "--accept-source-agreements")
       Refresh-Path
-      Enable-MiktexAutoInstall
+      Configure-MiktexFontsAndPackages
       Write-Ok "MiKTeX installed."
     } else {
       Write-Warn "Skipped LaTeX install. Install MiKTeX (https://miktex.org) or TeX Live to compile PDFs."

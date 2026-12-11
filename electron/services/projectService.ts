@@ -229,10 +229,21 @@ export async function saveImageToProject(
 
 export const STARTER_TEX_CONTENT = `\\documentclass[12pt,a4paper]{article}
 
-\\usepackage{paratype}
-\\usepackage[utf8]{inputenc}
-\\usepackage[T2A]{fontenc}
-\\usepackage[english,russian]{babel}
+\\usepackage{iftex}
+\\ifPDFTeX
+  \\usepackage{paratype}
+  \\usepackage[utf8]{inputenc}
+  \\usepackage[T2A]{fontenc}
+  \\usepackage[english,russian]{babel}
+\\else
+  \\usepackage{fontspec}
+  \\usepackage[english,russian]{babel}
+  \\IfFontExistsTF{PT Serif}{\\setmainfont{PT Serif}}{%
+    \\IfFontExistsTF{Times New Roman}{\\setmainfont{Times New Roman}}{%
+      \\IfFontExistsTF{Liberation Serif}{\\setmainfont{Liberation Serif}}{\\setmainfont{DejaVu Serif}}%
+    }%
+  }
+\\fi
 \\usepackage{amsmath,amssymb}
 \\usepackage{graphicx}
 \\usepackage{float}

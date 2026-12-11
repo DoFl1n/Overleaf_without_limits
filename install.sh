@@ -336,9 +336,10 @@ Name=Overleaf Without Limits
 GenericName=LaTeX Editor
 Comment=Local LaTeX Editor with Live PDF Preview and SyncTeX
 Exec=$EXEC_LINE
-TryExec=$LAUNCHER_BIN
 Icon=$ICON_TARGET
 Terminal=false
+NoDisplay=false
+Hidden=false
 Categories=Office;Education;Development;TextEditor;
 Keywords=latex;tex;overleaf;pdf;editor;math;
 MimeType=text/x-tex;application/x-tex;
@@ -354,7 +355,46 @@ EOF
       chmod 644 "$HOME/.local/share/applications/overleaf-without-limits.desktop"
     fi
 
-    # Refresh desktop entry and icon caches (GNOME, KDE, XFCE, rofi, wofi, fuzzel)
+    # Also register system-wide in /usr/share/applications (guarantees visibility in wofi/rofi/fuzzel/Hyprland)
+    if [[ -w /usr/share/applications ]] || command -v sudo >/dev/null 2>&1; then
+      SYS_TMP_DESKTOP="$(mktemp)"
+      cat > "$SYS_TMP_DESKTOP" <<EOF
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Overleaf Without Limits
+GenericName=LaTeX Editor
+Comment=Local LaTeX Editor with Live PDF Preview and SyncTeX
+Exec=/usr/local/bin/overleaf-without-limits %F
+Icon=/usr/share/pixmaps/overleaf-without-limits.png
+Terminal=false
+NoDisplay=false
+Hidden=false
+Categories=Office;Education;Development;TextEditor;
+Keywords=latex;tex;overleaf;pdf;editor;math;
+MimeType=text/x-tex;application/x-tex;
+StartupNotify=true
+StartupWMClass=overleaf-without-limits
+EOF
+      if [[ -w /usr/share/applications ]] && [[ -w /usr/local/bin ]]; then
+        install -m 755 "$LAUNCHER_BIN" /usr/local/bin/overleaf-without-limits || true
+        install -Dm 644 "$INSTALL_DIR/assets/AppIcon.png" /usr/share/pixmaps/overleaf-without-limits.png || true
+        install -Dm 644 "$SYS_TMP_DESKTOP" /usr/share/applications/overleaf-without-limits.desktop || true
+        command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+      elif sudo -n true 2>/dev/null || [[ -r /dev/tty ]]; then
+        info "Регистрирую ярлык в /usr/share/applications (для wofi / rofi / системного меню)..."
+        if sudo install -m 755 "$LAUNCHER_BIN" /usr/local/bin/overleaf-without-limits \
+          && sudo install -Dm 644 "$INSTALL_DIR/assets/AppIcon.png" /usr/share/pixmaps/overleaf-without-limits.png \
+          && sudo install -Dm 644 "$SYS_TMP_DESKTOP" /usr/share/applications/overleaf-without-limits.desktop; then
+          command -v update-desktop-database >/dev/null 2>&1 && sudo update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+          ok "Ярлык также добавлен в /usr/share/applications/overleaf-without-limits.desktop"
+        fi
+      fi
+      rm -f "$SYS_TMP_DESKTOP"
+    fi
+
+    # Clear wofi drun cache and refresh desktop/icon caches (wofi, rofi, fuzzel, GNOME, KDE, XFCE)
+    rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/wofi-drun" "$HOME/.cache/wofi-drun" >/dev/null 2>&1 || true
     if command -v update-desktop-database >/dev/null 2>&1; then
       update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
     fi
