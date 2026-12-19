@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { parseLatexLog } from '../electron/services/latexCompiler';
+import { execTool } from '../electron/platform';
 import { detectRequiredEngine } from '../electron/services/customTemplates';
 import { escapeLatexText } from '../electron/services/templates';
 import {
@@ -46,6 +47,33 @@ test('parseLatexLog detects fontspec/luacode requiring Unicode TeX engine', () =
   const log = '! Fatal Package fontspec Error: The fontspec package requires either XeTeX or LuaTeX.';
   const parsed = parseLatexLog(log);
   assert.equal(parsed.requiresUnicodeEngine, true);
+});
+
+test('parseLatexLog detects Russian babel "- / microtype cdash conflict', () => {
+  const log = [
+    './main.tex:337: LaTeX Error: Invalid UTF-8 byte sequence.',
+    './main.tex:337: Wrong usage of cdash.',
+  ].join('\n');
+  const parsed = parseLatexLog(log);
+  assert.equal(parsed.babelCdashConflict, true);
+  assert.ok(parsed.logs.some((l) => l.severity === 'warning' && l.message.includes('microtype')));
+});
+
+test('execTool rejects promptly on timeout even if child spawns grandchild holding stdout', async () => {
+  const started = Date.now();
+  await assert.rejects(
+    execTool(
+      process.execPath,
+      [
+        '-e',
+        'const { spawn } = require("node:child_process"); spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit" }); setInterval(() => {}, 1000);',
+      ],
+      { timeout: 400 }
+    ),
+    /Превышено время ожидания/
+  );
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 2500, `Expected prompt timeout rejection, took ${elapsed}ms`);
 });
 
 test('detectRequiredEngine chooses Unicode engines accurately while ignoring comments & ifPDFTeX', () => {

@@ -1,14 +1,11 @@
-import { execFile, spawn, type ExecFileOptions } from 'node:child_process';
+import { spawn, type ExecFileOptions } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import type { BrowserWindowConstructorOptions, Clipboard } from 'electron';
 import type { PlatformInfo, PlatformOS, UpdateInstallMode } from '../../src/types/api';
-
-const execFileAsync = promisify(execFile);
 
 /**
  * Single Platform Abstraction Layer (PAL).
@@ -226,8 +223,44 @@ export async function findExecutable(cmd: string): Promise<string | null> {
 }
 
 /**
+ * Terminates a spawned process and its entire child tree (e.g. latexmk -> pdflatex)
+ * so orphaned TeX processes can never hold stdio pipes open or freeze the UI.
+ */
+function killProcessTree(pid: number | undefined, signal: NodeJS.Signals = 'SIGTERM'): void {
+  if (!pid) return;
+  if (currentPlatform.isWindows) {
+    try {
+      const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+      killer.unref();
+    } catch {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // already exited
+      }
+    }
+    return;
+  }
+  try {
+    // Negative PID kills the entire detached POSIX process group
+    process.kill(-pid, signal);
+  } catch {
+    try {
+      process.kill(pid, signal);
+    } catch {
+      // already exited
+    }
+  }
+}
+
+/**
  * Runs a CLI tool cleanly across macOS, Windows (hiding console windows and
  * supporting .bat/.cmd wrappers like tlmgr.bat), and Linux.
+ * Uses process-group isolation and tree termination on timeout so hung child
+ * processes (e.g. latexmk -> pdflatex) can never deadlock the compile promise.
  */
 export async function execTool(
   cmd: string,
@@ -243,18 +276,119 @@ export async function execTool(
       ? `"${resolved}"`
       : resolved;
 
-  const execOpts: ExecFileOptions = {
-    ...options,
-    env,
-    windowsHide: true,
-    shell: isWinScript,
-  };
+  const timeoutMs = typeof options.timeout === 'number' && options.timeout > 0 ? options.timeout : 0;
+  const maxBuffer =
+    typeof options.maxBuffer === 'number' && options.maxBuffer > 0
+      ? options.maxBuffer
+      : 10 * 1024 * 1024;
 
-  const result = await execFileAsync(commandToRun, args, execOpts);
-  return {
-    stdout: String(result.stdout ?? ''),
-    stderr: String(result.stderr ?? ''),
-  };
+  return new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+    const child = spawn(commandToRun, args, {
+      cwd: options.cwd,
+      env,
+      windowsHide: true,
+      shell: isWinScript,
+      detached: !currentPlatform.isWindows,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+    let timedOut = false;
+    let bufferExceeded = false;
+    let timeoutTimer: NodeJS.Timeout | null = null;
+    let hardKillTimer: NodeJS.Timeout | null = null;
+
+    const clearTimers = () => {
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      if (hardKillTimer) {
+        clearTimeout(hardKillTimer);
+        hardKillTimer = null;
+      }
+    };
+
+    const collectOutput = () => ({
+      stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+      stderr: Buffer.concat(stderrChunks).toString('utf8'),
+    });
+
+    const failNow = (message: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      killProcessTree(child.pid, 'SIGTERM');
+      hardKillTimer = setTimeout(() => {
+        killProcessTree(child.pid, 'SIGKILL');
+      }, 1500);
+      hardKillTimer.unref();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      const { stdout, stderr } = collectOutput();
+      const err = new Error(message) as Error & { stdout?: string; stderr?: string };
+      err.stdout = stdout;
+      err.stderr = stderr;
+      reject(err);
+    };
+
+    const appendChunk = (target: Buffer[], chunk: Buffer) => {
+      if (settled) return;
+      totalBytes += chunk.length;
+      if (totalBytes > maxBuffer) {
+        bufferExceeded = true;
+        failNow(`Команда ${cmd} превысила лимит вывода (${Math.round(maxBuffer / 1048576)} МБ).`);
+        return;
+      }
+      target.push(chunk);
+    };
+
+    child.stdout?.on('data', (chunk: Buffer) => appendChunk(stdoutChunks, chunk));
+    child.stderr?.on('data', (chunk: Buffer) => appendChunk(stderrChunks, chunk));
+
+    if (timeoutMs > 0) {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        failNow(
+          `Превышено время ожидания компиляции (${Math.round(timeoutMs / 1000)} с) для ${cmd}.`
+        );
+      }, timeoutMs);
+    }
+
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      const { stdout, stderr } = collectOutput();
+      const wrapped = err as Error & { stdout?: string; stderr?: string };
+      wrapped.stdout = stdout;
+      wrapped.stderr = stderr;
+      reject(wrapped);
+    });
+
+    child.on('close', (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      const { stdout, stderr } = collectOutput();
+      if (code === 0 && !timedOut && !bufferExceeded) {
+        resolve({ stdout, stderr });
+      } else {
+        const err = new Error(
+          signal
+            ? `Процесс ${cmd} завершён сигналом ${signal}`
+            : `Команда ${cmd} завершилась с кодом ${code}`
+        ) as Error & { stdout?: string; stderr?: string; code?: number | null };
+        err.stdout = stdout;
+        err.stderr = stderr;
+        err.code = code;
+        reject(err);
+      }
+    });
+  });
 }
 
 /**

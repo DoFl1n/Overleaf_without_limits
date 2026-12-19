@@ -79,6 +79,7 @@ export function parseLatexLog(rawLog: string): {
   missingPackages: string[];
   missingFonts: string[];
   requiresUnicodeEngine: boolean;
+  babelCdashConflict: boolean;
 } {
   const logs: LogEntry[] = [];
   const missingSet = new Set<string>();
@@ -86,6 +87,7 @@ export function parseLatexLog(rawLog: string): {
   const seenKeys = new Set<string>();
   let missingCyrillicGlyphs = 0;
   let requiresUnicodeEngine = false;
+  let babelCdashConflict = false;
 
   const lines = unwrapTexLogLines(rawLog);
 
@@ -106,6 +108,11 @@ export function parseLatexLog(rawLog: string): {
       )
     ) {
       requiresUnicodeEngine = true;
+    }
+
+    // Detect Russian babel `"-` shorthand conflict with microtype in pdfLaTeX
+    if (/Wrong usage of cdash|Invalid UTF-8 byte sequence.*"-/i.test(line)) {
+      babelCdashConflict = true;
     }
 
     // Missing .sty / .cls package detection
@@ -235,6 +242,15 @@ export function parseLatexLog(rawLog: string): {
     });
   }
 
+  if (babelCdashConflict) {
+    pushEntry({
+      severity: 'warning',
+      message:
+        'Сокращение babel «"-» конфликтует с пакетом microtype в pdfLaTeX. Замените «"-» на обычный дефис «-» или переключите движок на LuaLaTeX / XeLaTeX.',
+      raw: 'Russian babel "- shorthand conflicts with microtype under pdfLaTeX.',
+    });
+  }
+
   for (const fontName of missingFontsSet) {
     const hint = getProprietaryFontHint(fontName);
     if (hint) {
@@ -251,6 +267,7 @@ export function parseLatexLog(rawLog: string): {
     missingPackages: Array.from(missingSet),
     missingFonts: Array.from(missingFontsSet),
     requiresUnicodeEngine,
+    babelCdashConflict,
   };
 }
 
@@ -361,6 +378,7 @@ async function runSingleCompile(req: CompileRequest): Promise<{
   const runDirectEngine = async (): Promise<{ ok: boolean; out: string }> => {
     const directArgs = [
       '-interaction=nonstopmode',
+      '-halt-on-error',
       '-file-line-error',
       '-synctex=1',
       `-output-directory=${BUILD_DIR_NAME}`,
@@ -480,6 +498,7 @@ async function runSingleCompile(req: CompileRequest): Promise<{
     const args = [
       ...getLatexmkEngineFlags(req.engine),
       '-interaction=nonstopmode',
+      '-halt-on-error',
       '-file-line-error',
       '-synctex=1',
       `-outdir=${BUILD_DIR_NAME}`,
@@ -544,8 +563,25 @@ async function compileLatexProjectInternal(req: CompileRequest): Promise<Compile
   let parsed = parseLatexLog(run.rawLog);
   const installedPackages: string[] = [];
 
-  // 1. Auto-switch from pdfLaTeX to LuaLaTeX/XeLaTeX when style uses fontspec / unicode-math / luacode
-  if (!run.success && activeEngine === 'pdflatex' && parsed.requiresUnicodeEngine) {
+  // 1. Auto-switch from pdfLaTeX to LuaLaTeX/XeLaTeX when style requires Unicode TeX
+  //    or hits the pdfLaTeX babel `"-` + microtype UTF-8 conflict on a Unicode-capable document
+  let shouldTryUnicodeEngine = parsed.requiresUnicodeEngine;
+  if (!run.success && activeEngine === 'pdflatex' && !shouldTryUnicodeEngine) {
+    const hasUtf8CdashIssue =
+      parsed.babelCdashConflict || /Invalid UTF-8 byte sequence/i.test(run.rawLog);
+    if (hasUtf8CdashIssue) {
+      try {
+        const mainTexSrc = await fs.readFile(path.resolve(req.projectRoot, req.mainFile), 'utf8');
+        if (/\\ifTUTeX\b|\\usepackage(?:\[[^\]]*\])?\{fontspec\}/.test(mainTexSrc)) {
+          shouldTryUnicodeEngine = true;
+        }
+      } catch {
+        // ignore unreadable source
+      }
+    }
+  }
+
+  if (!run.success && activeEngine === 'pdflatex' && shouldTryUnicodeEngine) {
     const [hasLua, hasXe] = await Promise.all([
       findExecutable('lualatex'),
       findExecutable('xelatex'),
